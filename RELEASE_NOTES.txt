@@ -1,0 +1,31 @@
+RikkaHub 3.1.1
+
+本次修改：
+- 仓库保持公开，历史构建记录已清空。
+- 内部版本号与 Release 构建号跟随 Actions 构建编号。
+- 每次构建随 Release 发布当前构建版本源码压缩包。
+
+基于官方 3.1.1 定制，重点增强本地工具、工具链环境、扩展商店和工作区能力。
+
+主要内容：
+- 本地工具：run_shell / run_cli / manage_files / search_code / list_file_tree / web_fetch / 截屏 / 日志 / 应用管理。
+- 工具链：统一 Termux-like prefix，支持 git / python / node / apktool / kotlinc 等扩展；PATH 自动覆盖 lib/opt 子目录。
+- 扩展商店：在线索引、依赖自动安装、国内镜像加速、安装进度显示。
+- 工作区：支持工具链工作区、Rootfs、SSH；Rootfs / SSH 下自动隐藏设备级工具。
+- 文件工具：manage_files 支持批量 replace / patch / copy / move 等，写入边界与备份路径校验更严格。
+- 输入与界面：input_text 支持中文等非 ASCII 字符；模型选择弹窗与扩展商店 UI 优化。
+
+修复：
+- JVM 临时目录问题，apktool / kotlinc / dex2jar 可正常运行。
+- swipe / ui_dump 偶发失败自动重试。
+- run_shell 多行脚本与 sh -c 自动分流到工具链环境。
+- screencap 等系统命令与 prefix 工具并存时的动态库冲突。
+- 设备命令审批同时覆盖 run_shell 与 run_cli。
+- 已安装扩展清单自愈、卸载残留与空目录清理。
+
+使用提示：
+- 开启本地工具：设置 → 助手 → 选择助手 → 本地工具。
+- 安装扩展：左侧抽屉 → 扩展商店。
+- root / Shizuku 权限缺失时，相关工具不会暴露给 AI。
+- 未绑定工作区：/storage/emulated/0/RikkaHub/tmp
+- 工具链工作区：/storage/emulated/0/RikkaHub/workspaces/<id>/files
