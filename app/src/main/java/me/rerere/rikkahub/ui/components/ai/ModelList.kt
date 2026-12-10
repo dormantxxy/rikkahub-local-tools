@@ -4,9 +4,6 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,8 +52,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -317,6 +319,26 @@ internal fun ModelField(
     }
 }
 
+/**
+ * 列表滚动到边缘后，继续往外拉时把位移吃掉，避免冒泡到外层 ModalBottomSheet 触发整页下拉关闭。
+ * 这样跟手下拉关闭只保留在搜索框上方的默认把手区域，列表内只做正常滚动。
+ */
+@Composable
+private fun rememberSheetScrollGuard(listState: LazyListState): NestedScrollConnection {
+    return remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.Drag) return Offset.Zero
+                // 向上拉且列表已到底
+                if (available.y < 0f && !listState.canScrollForward) return Offset(0f, available.y)
+                // 向下拉且列表已到顶
+                if (available.y > 0f && !listState.canScrollBackward) return Offset(0f, available.y)
+                return Offset.Zero
+            }
+        }
+    }
+}
+
 @Composable
 fun ModelListSheet(
     state: ModelListState,
@@ -342,33 +364,6 @@ fun ModelListSheet(
             state.close()
         },
         sheetState = sheetState,
-        // 列表滑到顶后把整页下拉会误关弹窗，这里禁用 sheet 手势，只保留顶部把手关闭
-        sheetGesturesEnabled = false,
-        dragHandle = {
-            var dragOffset by remember { mutableStateOf(0f) }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .clickable { dismiss() }
-                    .draggable(
-                        orientation = Orientation.Vertical,
-                        state = rememberDraggableState { delta ->
-                            if (delta > 0f) dragOffset += delta
-                            if (dragOffset > 24f) dismiss()
-                        },
-                        onDragStopped = { dragOffset = 0f }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 40.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-                )
-            }
-        },
     ) {
         Column(
             modifier = Modifier
@@ -510,6 +505,10 @@ private fun ColumnScope.ModelList(
     }
     val haptic = LocalHapticFeedback.current
 
+    // 列表滚到边缘后，把继续往外拉的位移消费掉，避免冒泡到外层 sheet 触发整页下拉关闭。
+    // 只有搜索框上方的默认把手能跟手下拉关闭。
+    val listNestedScroll = rememberSheetScrollGuard(lazyListState)
+
     Surface(
         shape = RoundedCornerShape(50),
         modifier = Modifier
@@ -541,6 +540,7 @@ private fun ColumnScope.ModelList(
 
     // 服务商侧栏状态（不再联动右侧滚动：选中高亮由点击驱动，单一来源）
     val providerBadgeListState = rememberLazyListState()
+    val providerScrollGuard = rememberSheetScrollGuard(providerBadgeListState)
     // 左栏跟随选中项：切换服务商时把高亮项滚进可视区（高亮仍只有一个）
     LaunchedEffect(selectedProviderId) {
         val idx = providers.indexOfFirst { it.id == selectedProviderId }
@@ -557,7 +557,8 @@ private fun ColumnScope.ModelList(
                 state = providerBadgeListState,
                 modifier = Modifier
                     .width(92.dp)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .nestedScroll(providerScrollGuard),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
             ) {
@@ -584,7 +585,8 @@ private fun ColumnScope.ModelList(
             contentPadding = PaddingValues(8.dp),
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .nestedScroll(listNestedScroll),
         ) {
             if (providers.isEmpty()) {
                 item {
