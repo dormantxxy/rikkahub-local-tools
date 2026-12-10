@@ -4,8 +4,12 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -337,6 +342,33 @@ fun ModelListSheet(
             state.close()
         },
         sheetState = sheetState,
+        // 列表滑到顶后把整页下拉会误关弹窗，这里禁用 sheet 手势，只保留顶部把手关闭
+        sheetGesturesEnabled = false,
+        dragHandle = {
+            var dragOffset by remember { mutableStateOf(0f) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clickable { dismiss() }
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { delta ->
+                            if (delta > 0f) dragOffset += delta
+                            if (dragOffset > 24f) dismiss()
+                        },
+                        onDragStopped = { dragOffset = 0f }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 40.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -400,16 +432,27 @@ private fun ColumnScope.ModelList(
             .joinToString(",")
     }
 
+    // 左侧栏选中的服务商：唯一高亮来源。
+    // 初始 = 当前模型所属的服务商；没有则取第一个含该类型模型的服务商。
+    val initialProviderId = remember(providers, currentModel, modelType) {
+        providers.firstOrNull { p -> p.models.any { it.type == modelType && it.id == currentModel } }?.id
+            ?: providers.firstOrNull { p -> p.models.any { it.type == modelType } }?.id
+    }
+    var selectedProviderId by remember(initialProviderId) { mutableStateOf(initialProviderId) }
+
     val typeFilteredModelsByProvider = remember(providers, modelType) {
         providers.associate { provider ->
             provider.id to provider.models.fastFilter { it.type == modelType }
         }
     }
 
-    val searchFilteredModelsByProvider = remember(providers, modelType, searchKeywords) {
+    // 搜索只命中当前选中的服务商，不做全局搜索
+    val searchFilteredModelsByProvider = remember(providers, modelType, searchKeywords, selectedProviderId) {
         providers.associate { provider ->
             provider.id to provider.models.fastFilter {
-                it.type == modelType && it.displayName.contains(searchKeywords, true)
+                it.type == modelType &&
+                    (searchKeywords.isBlank() || provider.id == selectedProviderId) &&
+                    (searchKeywords.isBlank() || it.displayName.contains(searchKeywords, true))
             }
         }
     }
@@ -420,27 +463,15 @@ private fun ColumnScope.ModelList(
         }
     }
 
-    // 左侧栏选中的服务商：唯一高亮来源。
-    // 初始 = 当前模型所属的服务商；没有则取第一个含该类型模型的服务商。
-    val initialProviderId = remember(providers, currentModel, modelType) {
-        providers.firstOrNull { p -> p.models.any { it.type == modelType && it.id == currentModel } }?.id
-            ?: providers.firstOrNull { p -> p.models.any { it.type == modelType } }?.id
-    }
-    var selectedProviderId by remember(initialProviderId) { mutableStateOf(initialProviderId) }
-
-    // 搜索态显示全库收藏；非搜索态只显示选中服务商的收藏（列表不跨服务商）
+    // 收藏只显示选中服务商的；搜索时同样按关键词过滤，不跨服务商
     val shownFavorites = remember(favoriteModels, searchKeywords, selectedProviderId) {
-        if (searchKeywords.isNotBlank()) favoriteModels
-        else favoriteModels.filter { it.second.id == selectedProviderId }
+        favoriteModels
+            .filter { (_, provider) -> provider.id == selectedProviderId }
+            .filter { (model, _) -> searchKeywords.isBlank() || model.displayName.contains(searchKeywords, true) }
     }
 
-    // 右列表实际渲染的服务商：非搜索态只显示选中的那一家（滚动到头不会进别的服务商），
-    // 搜索态显示全部（搜索关键词可能命中任意服务商）。
-    val displayedProviders = if (searchKeywords.isBlank()) {
-        providers.filter { it.id == selectedProviderId }
-    } else {
-        providers
-    }
+    // 右列表始终只显示选中的那一家服务商，搜索也不跨服务商
+    val displayedProviders = providers.filter { it.id == selectedProviderId }
 
     // 打开弹窗时的初始定位：非搜索态针对「选中服务商的显示列表」计算（列表只渲染这一家，
     // 用全库 position 会被 clamp 到列表末尾，直接滚到底部）；搜索态从顶部开始。
