@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastFilter
@@ -334,6 +335,16 @@ private fun rememberSheetScrollGuard(listState: LazyListState): NestedScrollConn
                 // 向下拉且列表已到顶
                 if (available.y > 0f && !listState.canScrollBackward) return Offset(0f, available.y)
                 return Offset.Zero
+            }
+
+            // 快速滑动的惯性阶段：列表滚到边缘后剩下的速度（available）本会冒泡到 sheet
+            // 触发下拉关闭，这里在 onPostFling 吃掉它，不影响列表自身的正常惯性滚动
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val atTop = !listState.canScrollBackward
+                val atBottom = !listState.canScrollForward
+                if (available.y > 0f && atTop) return available
+                if (available.y < 0f && atBottom) return available
+                return Velocity.Zero
             }
         }
     }
