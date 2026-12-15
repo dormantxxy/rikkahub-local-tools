@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import me.rerere.rikkahub.ui.components.ui.SafeSelectionContainer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -347,7 +347,7 @@ private fun ResultCard(
             }
 
             if (hasResult) {
-                SelectionContainer {
+                SafeSelectionContainer {
                     MarkdownBlock(
                         content = text,
                         style = adaptiveTextStyle(text),

@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
+import me.rerere.rikkahub.ui.components.ui.SafeSelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -167,7 +167,7 @@ fun WebViewPage(url: String, contentId: String) {
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
 
-                SelectionContainer {
+                SafeSelectionContainer {
                     LazyColumn {
                         items(state.consoleMessages) { message ->
                             Text(

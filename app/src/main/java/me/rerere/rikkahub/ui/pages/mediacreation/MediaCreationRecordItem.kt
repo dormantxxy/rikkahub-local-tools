@@ -24,7 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import me.rerere.rikkahub.ui.components.ui.SafeSelectionContainer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -349,7 +349,7 @@ private fun RecordFailure(record: MediaCreationRecord) {
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        SelectionContainer {
+        SafeSelectionContainer {
             Text(
                 text = when {
                     !cancelled -> record.error ?: record.status.label

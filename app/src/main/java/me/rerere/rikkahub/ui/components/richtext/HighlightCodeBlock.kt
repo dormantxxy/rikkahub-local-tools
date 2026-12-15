@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
+import me.rerere.rikkahub.ui.components.ui.SafeSelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -261,7 +261,7 @@ private fun CodeBlockWithLineNumbersWrapped(
     val lineNumberWidth = remember(displayLines.size) {
         displayLines.size.toString().length
     }
-    SelectionContainer {
+    SafeSelectionContainer {
         Column {
             displayLines.forEachIndexed { index, line ->
                 Row(
@@ -337,7 +337,7 @@ private fun CodeBlockDefault(
         }
 
         // 代码列
-        SelectionContainer {
+        SafeSelectionContainer {
             CodeHighlightText(
                 code = displayCode,
                 language = language,

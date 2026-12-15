@@ -8,7 +8,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.selection.SelectionContainer
+import me.rerere.rikkahub.ui.components.ui.SafeSelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -261,7 +261,7 @@ private fun RequestLogDetail(log: LogEntry.RequestLog) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    SelectionContainer {
+    SafeSelectionContainer {
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(16.dp),
@@ -438,7 +438,7 @@ private fun TextLogCard(log: LogEntry.TextLog) {
         modifier = Modifier.fillMaxWidth(),
         colors = CustomColors.cardColorsOnSurfaceContainer,
     ) {
-        SelectionContainer {
+        SafeSelectionContainer {
             Column(modifier = Modifier.padding(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
