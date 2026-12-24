@@ -1989,11 +1989,12 @@
 <string name="setting_page_sponsor_alert_title">Support the Developer</string>
   <string name="edit_message_title">Edit message</string>
   <string name="save_only">Save only</string>
-  <string name="save_and_resend">Save & resend</string>
+  <string name="save_and_resend">Save &amp; resend</string>
   <string name="spatial_plot_title">3D coordinate graph</string>
   <string name="spatial_plot_expand">Open full screen</string>
   <string name="spatial_plot_reset">Reset view</string>
   <string name="spatial_plot_hint">Drag to rotate · two fingers to pan and zoom</string>
   <string name="chat_message_tool_spatial_plot">3D graph</string>
   <string name="chat_message_tool_spatial_plot_with_title">3D graph: %1$s</string>
+  <string name="setting_provider_page_api_key_multi_hint">Separate multiple keys with commas or newlines; requests rotate through them.</string>
 </resources>

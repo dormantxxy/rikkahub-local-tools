@@ -1998,4 +1998,5 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="spatial_plot_hint">单指拖动旋转 · 双指平移和缩放</string>
   <string name="chat_message_tool_spatial_plot">三维坐标图</string>
   <string name="chat_message_tool_spatial_plot_with_title">三维坐标图：%1$s</string>
+  <string name="setting_provider_page_api_key_multi_hint">多个 Key 可用逗号或换行分隔，请求会轮询使用。</string>
 </resources>

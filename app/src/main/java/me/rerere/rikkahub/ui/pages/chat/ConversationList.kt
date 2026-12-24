@@ -336,7 +336,7 @@ private fun ConversationItem(
         AlertDialog(
             onDismissRequest = {
                 showDeleteConfirm = false
-                dismissScope.launch { dismissState.reset() }
+                dismissScope.launch { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
             },
             title = { Text(stringResource(R.string.confirm_delete)) },
             text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
@@ -354,7 +354,7 @@ private fun ConversationItem(
                 TextButton(
                     onClick = {
                         showDeleteConfirm = false
-                        dismissScope.launch { dismissState.reset() }
+                        dismissScope.launch { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
                     }
                 ) {
                     Text(stringResource(R.string.cancel))

@@ -302,6 +302,9 @@ private fun CardGroupScope.apiKeyItem(
     onValueChange = { onValueChange(it.trim()) },
     secret = true,
     maxLines = 3,
+    supportingText = {
+        Text(stringResource(R.string.setting_provider_page_api_key_multi_hint))
+    },
 )
 
 @Composable
