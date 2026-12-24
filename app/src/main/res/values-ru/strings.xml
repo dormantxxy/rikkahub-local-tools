@@ -1981,4 +1981,10 @@
   <string name="workspace_detail_select_file">Выбрать файл</string>
   <string name="workspace_detail_exit_selection">Выйти из режима выбора</string>
   <string name="workspace_detail_name_exists">Файл или папка с таким именем уже существует</string>
+<string name="setting_page_donate">Поддержать</string>
+<string name="setting_page_donate_desc">Если вам нравится, поддержите автора</string>
+<string name="setting_page_sponsor_alert_confirm">Пожертвовать</string>
+<string name="setting_page_sponsor_alert_desc">Вы запустили приложение более 100 раз! Если вам нравится им пользоваться, пожалуйста, поддержите разработчика.</string>
+<string name="setting_page_sponsor_alert_dismiss">Не сейчас</string>
+<string name="setting_page_sponsor_alert_title">Поддержать разработчика</string>
 </resources>

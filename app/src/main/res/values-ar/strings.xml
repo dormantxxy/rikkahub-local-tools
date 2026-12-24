@@ -1979,4 +1979,10 @@
   <string name="workspace_detail_select_file">اختيار ملف</string>
   <string name="workspace_detail_exit_selection">إنهاء التحديد</string>
   <string name="workspace_detail_name_exists">يوجد ملف أو مجلد بهذا الاسم بالفعل</string>
+<string name="setting_page_donate">تبرع</string>
+<string name="setting_page_donate_desc">إذا أعجبك، ادعم عمل المؤلف</string>
+<string name="setting_page_sponsor_alert_confirm">تبرّع</string>
+<string name="setting_page_sponsor_alert_desc">لقد قمت بتشغيل التطبيق أكثر من 100 مرة! إذا كنت تستمتع باستخدامه، فيرجى التفكير في دعم المطوّر.</string>
+<string name="setting_page_sponsor_alert_dismiss">ليس الآن</string>
+<string name="setting_page_sponsor_alert_title">دعم المطوّر</string>
 </resources>

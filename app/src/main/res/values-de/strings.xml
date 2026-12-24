@@ -1979,4 +1979,10 @@
   <string name="workspace_detail_select_file">Datei auswählen</string>
   <string name="workspace_detail_exit_selection">Auswahl beenden</string>
   <string name="workspace_detail_name_exists">Eine Datei oder ein Ordner mit diesem Namen existiert bereits</string>
+<string name="setting_page_donate">Spenden</string>
+<string name="setting_page_donate_desc">Wenn es dir gefällt, unterstütze die Arbeit des Autors</string>
+<string name="setting_page_sponsor_alert_confirm">Spenden</string>
+<string name="setting_page_sponsor_alert_desc">Du hast die App über 100 Mal gestartet! Wenn sie dir gefällt, erwäge bitte, den Entwickler zu unterstützen.</string>
+<string name="setting_page_sponsor_alert_dismiss">Nicht jetzt</string>
+<string name="setting_page_sponsor_alert_title">Entwickler unterstützen</string>
 </resources>

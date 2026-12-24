@@ -1979,4 +1979,10 @@
   <string name="workspace_detail_select_file">選擇檔案</string>
   <string name="workspace_detail_exit_selection">退出選取</string>
   <string name="workspace_detail_name_exists">已有相同名稱的檔案或資料夾</string>
+<string name="setting_page_donate">贊助</string>
+<string name="setting_page_donate_desc">如果你喜歡這個應用，請贊助作者的工作</string>
+<string name="setting_page_sponsor_alert_confirm">捐款</string>
+<string name="setting_page_sponsor_alert_desc">您已啟動應用程式超過 100 次！如果您喜歡使用它，請考慮支持開發者。</string>
+<string name="setting_page_sponsor_alert_dismiss">稍後再說</string>
+<string name="setting_page_sponsor_alert_title">支援開發者</string>
 </resources>

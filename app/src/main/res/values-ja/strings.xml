@@ -1981,4 +1981,10 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="workspace_detail_select_file">ファイルを選択</string>
   <string name="workspace_detail_exit_selection">選択を終了</string>
   <string name="workspace_detail_name_exists">この名前のファイルまたはフォルダは既に存在します</string>
+<string name="setting_page_donate">寄付</string>
+<string name="setting_page_donate_desc">このアプリを気に入った場合は、作者の作品をスポンサーしてください</string>
+<string name="setting_page_sponsor_alert_confirm">寄付</string>
+<string name="setting_page_sponsor_alert_desc">アプリを100回以上起動しました！気に入っていただけたら、開発者をサポートしていただけると嬉しいです。</string>
+<string name="setting_page_sponsor_alert_dismiss">今はしない</string>
+<string name="setting_page_sponsor_alert_title">開発者を支援する</string>
 </resources>
