@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
@@ -91,6 +92,7 @@ import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
 import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ChatTopBarCapsule
+import me.rerere.rikkahub.ui.components.ai.chatInputHaze
 import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
@@ -681,14 +683,30 @@ private fun TopBar(
         onUpdateTitle(it)
     }
 
-    TopAppBar(
+    // 开启模糊后，滚动到标题栏下方时整条顶栏一起模糊；按钮不再单独铺底，避免两层玻璃叠在一起
+    val useTopBarHaze = settings.displaySetting.enableBlurEffect
+    val capsuleBackground = showCapsuleBackground && !useTopBarHaze
+    Box {
+        if (useTopBarHaze && showCapsuleBackground) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .chatInputHaze(
+                        hazeState = hazeState,
+                        displaySetting = settings.displaySetting,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(0.dp),
+                    )
+            )
+        }
+        TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         navigationIcon = {
             if (onBack != null) {
                 ChatTopBarCapsule(
                     hazeState = hazeState,
                     displaySetting = settings.displaySetting,
-                    showBackground = showCapsuleBackground,
+                    showBackground = capsuleBackground,
                     modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                 ) {
                     IconButton(onClick = onBack) {
@@ -699,7 +717,7 @@ private fun TopBar(
                 ChatTopBarCapsule(
                     hazeState = hazeState,
                     displaySetting = settings.displaySetting,
-                    showBackground = showCapsuleBackground,
+                    showBackground = capsuleBackground,
                     modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                 ) {
                     IconButton(
@@ -750,7 +768,7 @@ private fun TopBar(
             ChatTopBarCapsule(
                 hazeState = hazeState,
                 displaySetting = settings.displaySetting,
-                showBackground = showCapsuleBackground,
+                showBackground = capsuleBackground,
                 modifier = Modifier.padding(start = 4.dp, end = 8.dp),
             ) {
                 IconButton(
@@ -768,7 +786,8 @@ private fun TopBar(
                 )
             }
         },
-    )
+        )
+    }
     titleState.EditStateContent { title, onUpdate ->
         AlertDialog(
             onDismissRequest = {

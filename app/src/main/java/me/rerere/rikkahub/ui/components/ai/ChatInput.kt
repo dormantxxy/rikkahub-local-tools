@@ -248,6 +248,8 @@ fun ChatInput(
                 onBeginEdit = onBeginEditQueuedMessage,
                 onFinishEdit = onFinishEditQueuedMessage,
                 onResume = onResumeMessageQueue,
+                hazeState = hazeState,
+                displaySetting = settings.displaySetting,
             )
             Surface(
                 modifier = Modifier

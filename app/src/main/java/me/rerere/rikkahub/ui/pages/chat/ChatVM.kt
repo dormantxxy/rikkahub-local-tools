@@ -404,7 +404,8 @@ class ChatVM(
     }
 
     fun stopGeneration() {
-        viewModelScope.launch {
+        // 取消后在后台收尾（打断工具、落库），避免主线程卡顿
+        viewModelScope.launch(Dispatchers.Default) {
             chatService.stopGeneration(_conversationId)
         }
     }

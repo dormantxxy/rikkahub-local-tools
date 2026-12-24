@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -25,16 +26,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeState
 import kotlin.uuid.Uuid
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Notification01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.service.QueuedMessage
 import me.rerere.rikkahub.service.QueuedNotice
@@ -47,14 +52,26 @@ internal fun MessageQueuePanel(
     onBeginEdit: (Uuid) -> QueuedMessage?,
     onFinishEdit: (Uuid, List<UIMessagePart>?) -> Unit,
     onResume: () -> Unit,
+    hazeState: HazeState,
+    displaySetting: DisplaySetting,
 ) {
     var editing by remember { mutableStateOf<QueuedMessage?>(null) }
     if (state.items.isNotEmpty()) {
+        val containerColor = MaterialTheme.colorScheme.surfaceContainer
+        // 与输入框保持一致：开启模糊后整条透明，交给 haze 铺底
+        val shape = MaterialTheme.shapes.large as? RoundedCornerShape ?: RoundedCornerShape(16.dp)
         Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = shape,
+            color = if (displaySetting.enableBlurEffect) Color.Transparent else containerColor,
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(shape)
+                .chatInputHaze(
+                    hazeState = hazeState,
+                    displaySetting = displaySetting,
+                    containerColor = containerColor,
+                    shape = shape,
+                )
                 .testTag("chat_message_queue"),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {

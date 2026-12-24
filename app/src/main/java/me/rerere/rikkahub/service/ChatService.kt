@@ -517,28 +517,33 @@ class ChatService(
             keepAliveInBackground = queued.answer,
         ) {
             try {
-                ensureInitialized(session)
-                finishInterruptedPendingTools(session)
+                // 准备阶段（打断残留工具、正则处理、落库）放到后台线程：
+                // 任务在 Main 上启动，长对话里这些同步操作会把主线程卡住，表现为停止后再发送时 UI 卡顿。
+                val previousIds = withContext(Dispatchers.Default) {
+                    ensureInitialized(session)
+                    finishInterruptedPendingTools(session)
 
-                val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
-                val processedContent = queued.parts.replaceUserRegexes(assistant)
+                    val assistant = settingsStore.awaitLoaded().getStoredAssistantOf(session.state.value)
+                    val processedContent = queued.parts.replaceUserRegexes(assistant)
 
-                val previousIds = session.state.value.currentMessages.mapTo(HashSet()) { it.id }
-                // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
-                // 不回复时留在收件箱，这一轮结束后单独开一轮
-                val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
-                session.update {
-                    it.copy(
-                        messageNodes = it.messageNodes +
-                            listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                            UIMessage(
-                                role = MessageRole.USER,
-                                parts = processedContent,
-                            ).toMessageNode(),
-                    )
+                    val ids = session.state.value.currentMessages.mapTo(HashSet()) { it.id }
+                    // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
+                    // 不回复时留在收件箱，这一轮结束后单独开一轮
+                    val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
+                    session.update {
+                        it.copy(
+                            messageNodes = it.messageNodes +
+                                listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
+                                UIMessage(
+                                    role = MessageRole.USER,
+                                    parts = processedContent,
+                                ).toMessageNode(),
+                        )
+                    }
+                    session.flush()
+                    session.submittingMessage = null
+                    ids
                 }
-                session.flush()
-                session.submittingMessage = null
 
                 val result = if (queued.answer) runTurn(session) else null
 
@@ -576,18 +581,22 @@ class ChatService(
         session.replyMessageId.value = null
         val job = launchGenerationJob(conversationId = conversationId) {
             try {
-                // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
-                session.initialize(
-                    load = { loadConversation(conversationId) },
-                    create = { throw NotFoundException("Conversation not found") },
-                )
-                // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
-                if (session.state.value.isAwaitingToolApproval) return@launchGenerationJob
-                val notices = session.inbox.takeNotices()
-                if (notices.isEmpty()) return@launchGenerationJob
-                // 存成 user 节点：重新生成和分支都和普通消息一样
-                session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
-                session.flush()
+                val hasNotices = withContext(Dispatchers.Default) {
+                    // 通知来自已经开始过的会话；会话刚被删除时不能重新创建
+                    session.initialize(
+                        load = { loadConversation(conversationId) },
+                        create = { throw NotFoundException("Conversation not found") },
+                    )
+                    // 加载前不知道是否在等审批；审批后执行完工具，这一轮会自己取走通知
+                    if (session.state.value.isAwaitingToolApproval) return@withContext false
+                    val notices = session.inbox.takeNotices()
+                    if (notices.isEmpty()) return@withContext false
+                    // 存成 user 节点：重新生成和分支都和普通消息一样
+                    session.update { it.copy(messageNodes = it.messageNodes + notices.toNoticeNode()) }
+                    session.flush()
+                    true
+                }
+                if (!hasNotices) return@launchGenerationJob
                 runTurn(session)
                 _generationDoneFlow.emit(conversationId)
             } catch (e: NotFoundException) {
@@ -810,7 +819,8 @@ class ChatService(
                     session.replyMessageId.value = target.continuedMessageId
                 }
             } finally {
-                withContext(NonCancellable) {
+                // 兜底保存放到后台线程：长对话取消时整理消息和落库也不该卡住界面
+                withContext(Dispatchers.Default + NonCancellable) {
                     session.processingStatus.value = null
                     // 可能被取消了，或者意外结束，兜底保存
                     val finished = session.finishGeneration()
@@ -924,7 +934,7 @@ class ChatService(
         )
     }
 
-    private suspend fun finishInterruptedPendingTools(session: ConversationSession) {
+    private suspend fun finishInterruptedPendingTools(session: ConversationSession) = withContext(Dispatchers.Default) {
         session.tryUpdate { it.cancelInterruptedTools() }
         session.flush()
     }

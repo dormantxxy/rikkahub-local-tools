@@ -45,3 +45,13 @@ spotless {
         suppressLintsFor { step = "ktlint" }
     }
 }
+
+// 本地 bettertext text 模块：补上选择放大镜圆角（上游 0.1.6 用默认直角）
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("com.github.re-ovo.bettertext:text"))
+                .using(project(":bettertext-text"))
+        }
+    }
+}
