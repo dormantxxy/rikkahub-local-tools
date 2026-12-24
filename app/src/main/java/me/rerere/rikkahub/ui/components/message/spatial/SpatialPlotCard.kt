@@ -129,7 +129,9 @@ private class SpatialProjection(
         val ny = (y - yMid) / halfSpan
         val nz = (z - zMid) / halfSpan
         val ry = nx * sinYaw + ny * cosYaw
-        return (ry * cosPitch + nz * sinPitch).toFloat()
+        // 屏幕右/上轴叉乘得到朝向观察者的方向：-ry*cosPitch + nz*sinPitch。
+        // 值越大离观察者越近，排序后后画就能盖住远处的面
+        return (-ry * cosPitch + nz * sinPitch).toFloat()
     }
 }
 
@@ -364,13 +366,31 @@ private fun DrawScope.drawAxes(
     textColor: Color,
 ) {
     val spec = projection.spec
-    val origin = projection.project(0.0, 0.0, 0.0)
-    val xEnd = projection.project(spec.xMax, 0.0, 0.0)
-    val yEnd = projection.project(0.0, spec.yMax, 0.0)
-    val zEnd = projection.project(0.0, 0.0, spec.zMax)
-    drawLine(color, origin, xEnd, strokeWidth = 2f)
-    drawLine(color, origin, yEnd, strokeWidth = 2f)
-    drawLine(color, origin, zEnd, strokeWidth = 2f)
+    // 原点不在坐标范围内时（比如只看 x∈[2,5]），把轴平移到最近的边界，避免画到画布外
+    val ox = when {
+        spec.xMin <= 0.0 && spec.xMax >= 0.0 -> 0.0
+        spec.xMin > 0.0 -> spec.xMin
+        else -> spec.xMax
+    }
+    val oy = when {
+        spec.yMin <= 0.0 && spec.yMax >= 0.0 -> 0.0
+        spec.yMin > 0.0 -> spec.yMin
+        else -> spec.yMax
+    }
+    val oz = when {
+        spec.zMin <= 0.0 && spec.zMax >= 0.0 -> 0.0
+        spec.zMin > 0.0 -> spec.zMin
+        else -> spec.zMax
+    }
+    val xStart = projection.project(spec.xMin, oy, oz)
+    val xEnd = projection.project(spec.xMax, oy, oz)
+    val yStart = projection.project(ox, spec.yMin, oz)
+    val yEnd = projection.project(ox, spec.yMax, oz)
+    val zStart = projection.project(ox, oy, spec.zMin)
+    val zEnd = projection.project(ox, oy, spec.zMax)
+    drawLine(color, xStart, xEnd, strokeWidth = 2f)
+    drawLine(color, yStart, yEnd, strokeWidth = 2f)
+    drawLine(color, zStart, zEnd, strokeWidth = 2f)
     val style = TextStyle(color = textColor, fontSize = 11.sp)
     drawText(measurer, "x", topLeft = xEnd + Offset(4f, 2f), style = style)
     drawText(measurer, "y", topLeft = yEnd + Offset(4f, 2f), style = style)
