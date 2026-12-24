@@ -6,6 +6,10 @@
   <external-files-path
     name="external_files"
     path="." />
+  <!-- 公共临时目录 / 工作区文件（/storage/emulated/0/RikkaHub/...），导出分享时用 -->
+  <external-path
+    name="rikkahub_public"
+    path="RikkaHub/" />
   <files-path
     name="upload"
     path="." />
