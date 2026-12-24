@@ -85,6 +85,7 @@ import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
@@ -193,9 +194,9 @@ class ChatService(
             session.messageQueue.failReplyWaiters(context.getString(R.string.chat_page_voice_tool_approval))
         }
         // 回复正常结束后先自动压缩历史，压缩完成后再派发下一条排队消息。
-        // 必须串行：并发时 compressConversation 的 !isGenerating 检查会失败。
+        // 压缩任务和生成共用会话任务槽，任务结束时还会回到这里
         appScope.launch {
-            if (cause == null) autoCompressIfNeeded(session)
+            if (cause == null && launchAutoCompressIfNeeded(session) != null) return@launch
             dispatchNextQueuedMessage(session.id)
         }
     }
@@ -837,15 +838,8 @@ class ChatService(
     // ---- 压缩对话历史 ----
 
     /**
-     * 把上一个检查点之后的消息压缩成摘要检查点。
-     *
-     * [keepRecentMessages] 为 0 时压缩全部消息，请求和上一轮对话前缀一致，缓存命中最好；
-     * 大于 0 时最近的这些消息不参与压缩、留在检查点之后，对话已经超出模型上下文、整段发不出去时用来缩小压缩请求。
-     */
-    /**
-     * 一轮回复结束后，按最后一次请求的上下文占用判断是否自动压缩。
-     * 与手动压缩共用 compressConversation，遵循同一套检查点/审批/缓存规则。
-     * 调用方须在派发下一条排队消息之前调用，避免和下一条生成并发。
+     * 一轮回复结束后，按最后一次请求的上下文占用判断是否达到自动压缩阈值。
+     * 与手动压缩共用同一套检查点/审批/缓存规则。
      */
     private fun reachesAutoCompressThreshold(model: me.rerere.ai.provider.Model, contextTokens: Int?): Boolean {
         val settings = settingsStore.settingsFlow.value
@@ -853,52 +847,106 @@ class ChatService(
         return contextTokens >= model.contextLength * settings.autoCompressThreshold
     }
 
-    private suspend fun autoCompressIfNeeded(session: ConversationSession) {
-        val settings = settingsStore.awaitLoaded()
-        if (!settings.enableAutoCompress || !session.isInitialized) return
-        // 队列被暂停（上一轮失败或等待审批）时不压缩，等用户恢复后再看
-        if (session.messageQueue.state.value.paused || session.state.value.isAwaitingToolApproval) return
-        val conversation = session.state.value
-        val reply = conversation.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return
-        if (autoCompressedReplyIds[session.id] == reply.id) return
-        val model = settings.getChatModelOf(conversation) ?: return
-        val used = conversation.lastContextTokens() ?: return
-        if (model.contextLength <= 0 || used < model.contextLength * settings.autoCompressThreshold) return
+    /**
+     * 回复结束后上下文占用达到设置的比例时开一个任务自动压缩，返回这个任务；不需要压缩时返回 null。
+     * 上一轮失败或被停止时队列是暂停的，这时不压缩，等用户恢复队列、下一轮结束后再看。
+     */
+    private fun launchAutoCompressIfNeeded(session: ConversationSession): Job? {
+        synchronized(session) {
+            val settings = settingsStore.settingsFlow.value
+            if (!settings.enableAutoCompress || !session.isInitialized) return null
+            // 队列被暂停（上一轮失败或等待审批）时不压缩，等用户恢复后再看
+            if (session.messageQueue.state.value.paused || session.state.value.isAwaitingToolApproval) return null
+            val conversation = session.state.value
+            val reply = conversation.currentMessages.lastOrNull { it.role == MessageRole.ASSISTANT } ?: return null
+            if (autoCompressedReplyIds[session.id] == reply.id) return null
+            val model = settings.getChatModelOf(conversation) ?: return null
+            val used = conversation.lastContextTokens() ?: return null
+            if (model.contextLength <= 0 || used < model.contextLength * settings.autoCompressThreshold) return null
 
-        // 先标记，避免压缩期间会话结束回调再次触发；压缩失败也不重试同一条回复
-        autoCompressedReplyIds[session.id] = reply.id
-        session.processingStatus.value = context.getString(R.string.chat_page_compressing)
-        try {
-            // 建议是这一轮刚生成的，自动压缩不清掉（与官方一致）
-            insertCompressionCheckpoint(
+            // 先标记，避免压缩期间会话结束回调再次触发；压缩失败也不重试同一条回复
+            autoCompressedReplyIds[session.id] = reply.id
+            return launchCompressionJob(
                 session = session,
                 additionalPrompt = "",
                 keepRecentMessages = settings.autoCompressKeepRecent,
+                // 建议是这一轮刚生成的，自动压缩不清掉（与官方一致）
                 clearSuggestions = false,
-            )
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.w(TAG, "Auto compress failed", e)
-            addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
-        } finally {
-            session.processingStatus.value = null
+            ) { result ->
+                result.onFailure { e ->
+                    Log.w(TAG, "Auto compress failed", e)
+                    // 这一轮的回复已经完成，压缩失败不暂停队列；取消时 addError 会忽略
+                    addError(e, session.id, title = context.getString(R.string.error_title_auto_compress))
+                }
+            }
         }
     }
 
+    /**
+     * 开一个压缩任务占住任务槽，调用方须持有会话锁并确认槽是空的。
+     *
+     * 和生成共用任务槽：期间界面显示加载中，新消息照常排队、压缩完再发，停止生成能取消它，
+     * 重新生成会取消它。[onResult] 恰好调用一次，取消时收到 CancellationException。
+     * 失败只交给 [onResult]，任务本身正常结束，免得被当成生成失败暂停队列。
+     */
+    private fun launchCompressionJob(
+        session: ConversationSession,
+        additionalPrompt: String,
+        keepRecentMessages: Int,
+        clearSuggestions: Boolean,
+        onResult: (Result<Unit>) -> Unit,
+    ): Job {
+        // 成功回调之后、任务结束之前被取消的话完成回调还会再报一次取消，只认第一次
+        val delivered = AtomicBoolean(false)
+        val deliver = { result: Result<Unit> -> if (delivered.compareAndSet(false, true)) onResult(result) }
+        val job = launchGenerationJob(conversationId = session.id) {
+            session.processingStatus.value = context.getString(R.string.chat_page_compressing)
+            try {
+                insertCompressionCheckpoint(session, additionalPrompt, keepRecentMessages, clearSuggestions)
+                deliver(Result.success(Unit))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                deliver(Result.failure(e))
+            } finally {
+                session.processingStatus.value = null
+            }
+        }
+        // 包括任务还没进入函数体就被取消的情况
+        job.invokeOnCompletion { cause -> if (cause != null) deliver(Result.failure(cause)) }
+        session.setJob(job)
+        return job
+    }
+
+    /**
+     * 开始把上一个检查点之后的消息压缩成摘要检查点，不等它完成。
+     *
+     * 压缩和生成一样在会话的任务槽里跑：聊天页显示压缩中，切换对话、离开页面都不影响，停止生成可以取消；
+     * 失败报告到这个对话的错误里。返回失败只表示没能开始，比如正在生成。
+     *
+     * [keepRecentMessages] 为 0 时压缩全部消息，请求和上一轮对话前缀一致，缓存命中最好；
+     * 大于 0 时最近的这些消息不参与压缩、留在检查点之后，对话已经超出模型上下文、整段发不出去时用来缩小压缩请求。
+     */
     suspend fun compressConversation(
         conversationId: Uuid,
         additionalPrompt: String,
         keepRecentMessages: Int = 0,
     ): Result<Unit> = runCatching {
-        withLoadedSession<Unit>(conversationId) { session ->
-            // 生成中的回复还没写完，压缩不到它，检查点也不能插到它前面
-            check(!session.isGenerating) { context.getString(R.string.chat_page_compress_blocked_generating) }
-            insertCompressionCheckpoint(
-                session = session,
-                additionalPrompt = additionalPrompt,
-                keepRecentMessages = keepRecentMessages,
-                clearSuggestions = true,
-            )
+        withLoadedSession(conversationId) { session ->
+            synchronized(session) {
+                // 生成中的回复还没写完，压缩不到它，检查点也不能插到它前面
+                check(!session.isGenerating) { context.getString(R.string.chat_page_compress_blocked_generating) }
+                launchCompressionJob(
+                    session = session,
+                    additionalPrompt = additionalPrompt,
+                    keepRecentMessages = keepRecentMessages,
+                    clearSuggestions = true,
+                ) { result ->
+                    // 停止生成取消的不算失败，addError 会忽略
+                    result.onFailure { e ->
+                        addError(e, session.id, title = context.getString(R.string.error_title_compress_conversation))
+                    }
+                }
+            }
         }
     }
 
