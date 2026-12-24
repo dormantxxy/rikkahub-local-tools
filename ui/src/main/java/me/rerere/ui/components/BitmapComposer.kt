@@ -22,7 +22,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
-private val MAX_HEIGHT = 10000.dp
+// 导出图片高度上限：长对话整段导出会产生几十 MB 的位图，太低会截断、太高会 OOM/卡死
+private val MAX_HEIGHT = 4000.dp
 private val MAX_WIDTH = 10000.dp
 
 val LocalExportContext = staticCompositionLocalOf { false }
@@ -52,92 +53,99 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
         screenDensity: Density,
         content: @Composable () -> Unit
     ): Bitmap = suspendCancellableCoroutine { continuation ->
+        val handler = Handler(Looper.getMainLooper())
         mainScope.launch {
-            // Step 1: Interpret the pixels while taking into account the screen density
-            val contentWidthInPixels = (screenDensity.density * (width ?: MAX_WIDTH).value).roundToInt()
-            val contentHeightInPixels = (screenDensity.density * (height ?: MAX_HEIGHT).value).roundToInt()
+            var container: FrameLayout? = null
+            var decorView: ViewGroup? = null
+            var resumed = false
 
-            // Step 2: Create a container to hold the ComposeView temporarily
-            val composeViewContainer = FrameLayout(activity).apply {
-                layoutParams = ViewGroup.LayoutParams(contentWidthInPixels, contentHeightInPixels)
-                visibility = View.INVISIBLE // Keep it invisible
+            fun cleanup() {
+                container?.let { view -> decorView?.removeView(view) }
+                container = null
             }
 
-            // Step 3: Create and configure the ComposeView using the activity
-            val composeView = ComposeView(activity).apply {
-                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-                setContent {
-                    CompositionLocalProvider(LocalExportContext provides true) {
-                        content()
+            fun finish(block: () -> Unit) {
+                if (resumed) return
+                resumed = true
+                cleanup()
+                runCatching(block).onFailure { continuation.resumeWith(Result.failure(it)) }
+            }
+
+            try {
+                val contentWidthInPixels = (screenDensity.density * (width ?: MAX_WIDTH).value).roundToInt()
+                val contentHeightInPixels = (screenDensity.density * (height ?: MAX_HEIGHT).value).roundToInt()
+                val totalPixels = contentWidthInPixels.toLong() * contentHeightInPixels
+                // 单张位图控制在 ~40M 像素以内，避免低内存设备直接 OOM 或主线程长时间卡死
+                require(totalPixels in 1L..40_000_000L) {
+                    "导出图片过大（${contentWidthInPixels}x${contentHeightInPixels}），请减少选中的消息"
+                }
+
+                val composeViewContainer = FrameLayout(activity).apply {
+                    layoutParams = ViewGroup.LayoutParams(contentWidthInPixels, contentHeightInPixels)
+                    visibility = View.INVISIBLE
+                }
+                container = composeViewContainer
+                val composeView = ComposeView(activity).apply {
+                    setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+                    setContent {
+                        CompositionLocalProvider(LocalExportContext provides true) {
+                            content()
+                        }
                     }
                 }
-            }
-
-            // add the composable view to the container
-            composeViewContainer.addView(composeView)
-
-            // Step 4: Attach container to the root decor view
-            val decorView = activity.window.decorView as ViewGroup
-            decorView.addView(composeViewContainer) // since the container is invisible, we are OK.
-
-            // Step 5: Create measure specifications for the ComposeView
-            // If height or width is not provided, use AT_MOST to let the content decide the height
-            val widthMeasureSpecs = if (width == null) {
-                View.MeasureSpec.AT_MOST // or View.MeasureSpec.UNSPECIFIED
-                // UNSPECIFIED width may not work with horizontally scrollable content - use caution.
-            } else {
-                View.MeasureSpec.EXACTLY
-            }
-
-            val heightMeasureSpecs = if (height == null) {
-                View.MeasureSpec.AT_MOST // or View.MeasureSpec.UNSPECIFIED
-                // UNSPECIFIED height may not work with vertically scrollable content - use caution.
-            } else {
-                View.MeasureSpec.EXACTLY
-            }
-
-            // Step 5: Wait for the ComposeView to be drawn and capture the bitmap
-            Handler(Looper.getMainLooper()).post {
-                // ask for the container view to measure itself
-                composeViewContainer.measure(
-                    View.MeasureSpec.makeMeasureSpec(
-                        contentWidthInPixels,
-                        widthMeasureSpecs
+                // 高度用 WRAP_CONTENT，让 ComposeView 按内容测量；MATCH_PARENT 会在 AT_MOST 下直接撑满上限
+                composeViewContainer.addView(
+                    composeView,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
                     ),
-                    View.MeasureSpec.makeMeasureSpec(
-                        contentHeightInPixels,
-                        heightMeasureSpecs
-                    )
                 )
+                decorView = activity.window.decorView as ViewGroup
+                decorView.addView(composeViewContainer)
 
-                // now request a layout at origin
-                composeViewContainer.layout(0, 0, contentWidthInPixels, contentHeightInPixels)
+                continuation.invokeOnCancellation {
+                    resumed = true
+                    handler.post { cleanup() }
+                }
 
-                // Wait for async components to complete rendering before capturing bitmap
-                Handler(Looper.getMainLooper()).postDelayed({
-                    // Re-measure after async components have loaded to get proper height
-                    composeViewContainer.measure(
-                        View.MeasureSpec.makeMeasureSpec(
-                            contentWidthInPixels,
-                            widthMeasureSpecs
-                        ),
-                        View.MeasureSpec.makeMeasureSpec(
-                            contentHeightInPixels,
-                            heightMeasureSpecs
+                val widthMode = if (width == null) View.MeasureSpec.AT_MOST else View.MeasureSpec.EXACTLY
+                val heightMode = if (height == null) View.MeasureSpec.AT_MOST else View.MeasureSpec.EXACTLY
+
+                handler.post {
+                    try {
+                        composeViewContainer.measure(
+                            View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),
+                            View.MeasureSpec.makeMeasureSpec(contentHeightInPixels, heightMode),
                         )
-                    )
+                        composeViewContainer.layout(0, 0, contentWidthInPixels, contentHeightInPixels)
 
-                    // Re-layout with the actual measured dimensions
-                    val actualWidth = composeViewContainer.measuredWidth
-                    val actualHeight = composeViewContainer.measuredHeight
-                    composeViewContainer.layout(0, 0, actualWidth, actualHeight)
-
-                    val bitmap = composeView.drawToBitmap() // layout finished, draw to bitmap
-                    continuation.resume(bitmap) // notify the caller with the bitmap
-
-                    // Step 6: Clean up - remove the container
-                    decorView.removeView(composeViewContainer)
-                }, 100) // delay to allow ComposeView to finish rendering
+                        // 等 Compose 完成首帧和异步内容（图片/字体）渲染后再截图
+                        handler.postDelayed({
+                            try {
+                                composeViewContainer.measure(
+                                    View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),
+                                    View.MeasureSpec.makeMeasureSpec(contentHeightInPixels, heightMode),
+                                )
+                                val actualWidth = composeViewContainer.measuredWidth
+                                val actualHeight = composeViewContainer.measuredHeight
+                                // AT_MOST 被撑满说明内容超过高度上限，截出来会缺一截，直接报错让用户减少选中消息
+                                if (height == null && actualHeight >= contentHeightInPixels) {
+                                    throw IllegalArgumentException("对话内容过长，无法导出为一张图片，请减少选中的消息")
+                                }
+                                composeViewContainer.layout(0, 0, actualWidth, actualHeight)
+                                val bitmap = composeView.drawToBitmap()
+                                finish { continuation.resume(bitmap) }
+                            } catch (e: Throwable) {
+                                finish { continuation.resumeWith(Result.failure(e)) }
+                            }
+                        }, 150)
+                    } catch (e: Throwable) {
+                        finish { continuation.resumeWith(Result.failure(e)) }
+                    }
+                }
+            } catch (e: Throwable) {
+                finish { continuation.resumeWith(Result.failure(e)) }
             }
         }
     }

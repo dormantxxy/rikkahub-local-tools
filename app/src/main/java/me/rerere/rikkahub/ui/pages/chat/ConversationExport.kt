@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 import me.rerere.hugeicons.stroke.Download04
 import me.rerere.hugeicons.stroke.Share04
@@ -161,9 +162,17 @@ fun ChatExportSheet(
     var pendingSavePath by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun onSaveDocumentResult(uri: Uri?) {
-        val source = pendingSavePath?.let(::File) ?: return
+        val source = pendingSavePath?.let(::File)
         pendingSavePath = null
-        if (uri == null) return
+        if (source == null) {
+            onDismissRequest()
+            return
+        }
+        if (uri == null) {
+            // 用户取消另存为：关掉导出面板
+            onDismissRequest()
+            return
+        }
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -180,6 +189,8 @@ fun ChatExportSheet(
                 it.printStackTrace()
                 toaster.show(context.getString(R.string.chat_page_export_failed, it.message.orEmpty()), type = ToastType.Error)
             }
+            // 等系统文件选择器返回、文件写完再关面板；提前关掉会让 launcher 随组合一起销毁，回调丢失
+            onDismissRequest()
         }
     }
 
@@ -213,10 +224,10 @@ fun ChatExportSheet(
                     )
                 }
             }.onSuccess { file ->
-                onDismissRequest()
                 when (action) {
                     ChatExportAction.Save -> {
                         pendingSavePath = file.path
+                        // 先拉起系统另存为，成功返回后再由 onSaveDocumentResult 关面板
                         when (exportFormat) {
                             ChatExportFormat.Markdown -> saveMarkdownLauncher.launch(file.name)
                             ChatExportFormat.Image -> saveImageLauncher.launch(file.name)
@@ -226,6 +237,7 @@ fun ChatExportSheet(
                     ChatExportAction.Share -> {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         shareFile(context, uri, exportFormat.mimeType)
+                        onDismissRequest()
                     }
                 }
             }.onFailure {
@@ -515,20 +527,29 @@ private suspend fun writeImageExport(
     val composer = BitmapComposer(scope)
     val activity = context.getActivity() ?: error("Failed to get activity")
 
-    val bitmap = composer.composableToBitmap(
-        activity = activity,
-        width = 540.dp,
-        screenDensity = density,
-        content = {
-            CompositionLocalProvider(LocalSettings provides settings) {
-                ExportedChatImage(
-                    conversation = conversation,
-                    messages = messages,
-                    options = options
-                )
+    // 固定按 2x 渲染：1080px 宽，长对话也不会生成 3x/4x 那种几十 MB 的位图，
+    // 同时避免某些设备上测量/绘制一直不结束导致界面像卡死。
+    val exportDensity = Density(2f, density.fontScale)
+    // 加超时兜底：异常内容（超大图片/字体）导致测量卡住时也能报错返回，不会一直转圈
+    val bitmap = withTimeoutOrNull(30.seconds) {
+        composer.composableToBitmap(
+            activity = activity,
+            width = 540.dp,
+            screenDensity = exportDensity,
+            content = {
+                CompositionLocalProvider(
+                    LocalSettings provides settings,
+                    LocalDensity provides exportDensity,
+                ) {
+                    ExportedChatImage(
+                        conversation = conversation,
+                        messages = messages,
+                        options = options
+                    )
+                }
             }
-        }
-    )
+        )
+    } ?: error("图片导出超时，请减少选中的消息后重试")
 
     try {
         return withContext(Dispatchers.IO) {
