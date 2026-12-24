@@ -43,6 +43,11 @@ class LocalWorkspaceBackend(
         return manager.importFile(root, destinationPath, area, fileName, inputStream, type)
     }
 
+    override fun createDirectory(area: WorkspaceStorageArea, path: String): WorkspaceFileEntry {
+        manager.ensureWorkspace(root, type)
+        return manager.createDirectory(root, path, area, type)
+    }
+
     override fun fileSize(area: WorkspaceStorageArea, path: String): Long =
         manager.fileSize(root, path, area, type)
 
