@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -338,16 +340,19 @@ private fun ConversationItem(
                 showDeleteConfirm = false
                 dismissScope.launch { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
             },
-            title = { Text(stringResource(R.string.confirm_delete)) },
-            text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
+            title = { Text(stringResource(R.string.delete_chat_confirm_title)) },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showDeleteConfirm = false
                         onDelete(conversation)
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                 ) {
-                    Text(stringResource(R.string.chat_page_delete))
+                    Text(stringResource(R.string.common_confirm))
                 }
             },
             dismissButton = {
