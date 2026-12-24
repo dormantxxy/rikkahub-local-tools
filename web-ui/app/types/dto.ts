@@ -61,12 +61,18 @@ export interface ConversationListInvalidateEventDto {
 }
 
 /**
+ * Message role as sent by the web API: the Kotlin enum name (`role.name`), upper case,
+ * unlike the lower-case `MessageRole` used when a UIMessage is serialized directly
+ */
+export type MessageDtoRole = "SYSTEM" | "USER" | "ASSISTANT" | "TOOL";
+
+/**
  * Message DTO (for API response)
  * @see app/src/main/java/me/rerere/rikkahub/web/dto/WebDto.kt - MessageDto
  */
 export interface MessageDto {
   id: string;
-  role: string;
+  role: MessageDtoRole;
   parts: UIMessagePart[];
   annotations?: UIMessageAnnotation[];
   createdAt: string;
@@ -76,6 +82,10 @@ export interface MessageDto {
   usage?: TokenUsage | null;
   /** 模型实际生成耗时（毫秒），不含首 token 延迟、工具执行和审批等待 */
   generationTimeMs?: number | null;
+  /** 最后一次请求自己的 usage；usage 是多步工具调用的累计值 */
+  lastUsage?: TokenUsage | null;
+  /** 这条消息累计请求了多少次模型 */
+  stepCount?: number | null;
   translation?: string | null;
   /** 压缩检查点：此消息是它之前全部历史的摘要，之前的消息不再发送给模型 */
   isContextCheckpoint?: boolean;

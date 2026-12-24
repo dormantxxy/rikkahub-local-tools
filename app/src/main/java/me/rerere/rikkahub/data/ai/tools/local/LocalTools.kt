@@ -7,6 +7,10 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.localtools.ExtensionInstaller
 import me.rerere.rikkahub.data.localtools.ShellExecutor
 import me.rerere.rikkahub.data.localtools.ToolchainExecutor
+import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.phoneuse.PhoneUseManager
+import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
+import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.tts.provider.TTSManager
 
 /** 未绑定工作区时临时工作区的目录名（workspaces/<root>/files）。 */
@@ -20,6 +24,8 @@ class LocalTools(
     private val shellExecutor: ShellExecutor,
     private val toolchainExecutor: ToolchainExecutor,
     private val extensionInstaller: ExtensionInstaller,
+    private val phoneUseManager: PhoneUseManager,
+    private val filesManager: FilesManager,
 ) {
     /**
      * 未绑定工作区时 AI 的默认工作目录：
@@ -76,6 +82,22 @@ class LocalTools(
     val calendarQueryTool by lazy { buildCalendarQueryTool(context) }
     val calendarCreateTool by lazy { buildCalendarCreateTool(context) }
     val chartDisplayTool by lazy { buildChartDisplayTool() }
+
+    val phoneUseTool by lazy {
+        buildPhoneUseTool(
+            ownPackageName = context.packageName,
+            manager = phoneUseManager,
+            isFloatingWindowOn = { isFloatingChatWindowOn(context, settingsStore.settingsFlow.value) },
+            isCheckedInSystem = { isPhoneUseCheckedInSystem(context) },
+            saveScreenshot = { bytes ->
+                filesManager.createChatFilesByByteArrays(
+                    byteArrays = listOf(bytes),
+                    displayName = "screenshot.jpg",
+                    mimeType = "image/jpeg",
+                ).first().toString()
+            },
+        )
+    }
 
     // ===== 增强工具 =====
     val pkgSearchTool by lazy { buildPkgSearchTool(context, extensionInstaller) }
@@ -174,6 +196,10 @@ class LocalTools(
         if (options.contains(LocalToolOption.Screenshot) && privileged) tools.add(screenshotTool)
         if (options.contains(LocalToolOption.Logcat) && privileged) tools.add(logcatTool)
         if (options.contains(LocalToolOption.AppManager) && privileged) tools.add(appManagerTool)
+        // 不支持的渠道和系统版本上，之前在别处开过（比如导入的备份）也不提供
+        if (options.contains(LocalToolOption.PhoneUse) && PhoneUseManager.isSupported) {
+            tools.add(phoneUseTool)
+        }
         return tools
     }
 }

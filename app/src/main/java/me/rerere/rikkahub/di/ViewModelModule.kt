@@ -16,10 +16,13 @@ import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSshEditorVM
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceVM
 import me.rerere.rikkahub.ui.pages.favorite.FavoriteVM
 import me.rerere.rikkahub.ui.pages.history.HistoryVM
+import me.rerere.rikkahub.ui.pages.home.HomeVM
+import me.rerere.rikkahub.ui.pages.home.ProfileVM
 import me.rerere.rikkahub.ui.pages.imggen.ImgGenVM
 import me.rerere.rikkahub.ui.pages.mediacreation.MediaCreationSessionsVM
 import me.rerere.rikkahub.ui.pages.mediacreation.MediaCreationVM
 import me.rerere.rikkahub.ui.pages.memory.MemoryFileVM
+import me.rerere.rikkahub.ui.pages.quickstart.QuickStartVM
 import me.rerere.rikkahub.ui.pages.search.SearchVM
 import me.rerere.rikkahub.ui.pages.setting.SettingVM
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerVM
@@ -32,16 +35,22 @@ import org.koin.dsl.module
 val viewModelModule = module {
     viewModel<ChatVM> { params ->
         ChatVM(
-            id = params.get(),
+            id = params[0],
+            assistantId = params[1],
             context = get(),
             settingsStore = get(),
             chatService = get(),
             updateChecker = get(),
             filesManager = get(),
             favoriteRepository = get(),
+            backgroundShellManager = get(),
+            draftStore = get(),
+            appScope = get(),
         )
     }
     viewModelOf(::ChatDrawerVM)
+    viewModelOf(::HomeVM)
+    viewModelOf(::ProfileVM)
     viewModelOf(::SettingVM)
     viewModelOf(::DebugVM)
     viewModelOf(::HistoryVM)
@@ -72,6 +81,7 @@ val viewModelModule = module {
         )
     }
     viewModelOf(::BackupVM)
+    viewModelOf(::QuickStartVM)
     viewModelOf(::ImgGenVM)
     viewModelOf(::MediaCreationSessionsVM)
     viewModel<MediaCreationVM> {
@@ -106,6 +116,7 @@ val viewModelModule = module {
             terminalSessionManager = get(),
             shellExecutor = get(),
             extensionInstaller = get(),
+            backgroundShellManager = get(),
         )
     }
     viewModel<WorkspaceSshEditorVM> {

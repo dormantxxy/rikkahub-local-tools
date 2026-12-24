@@ -1,9 +1,9 @@
 package me.rerere.ai.util
 
-import android.media.ExifInterface
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.ExifInterface
 import android.util.Base64
 import android.util.Base64OutputStream
 import androidx.core.net.toUri
@@ -117,9 +117,10 @@ fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String>
 }
 
 // 主流提供商收到图片后也会缩到 1~2K，再大只会放大请求体：多张原图一起发时 JSON 可达上百 MB 而 OOM (#2365)。
-// 只按总像素限制而不限长边，长截图保持原宽度，文字仍然清晰
-private const val MAX_IMAGE_PIXELS = 4_000_000L
-private const val MAX_IMAGE_DIMENSION = 10_000
+// 主要按总像素限制，长截图保持原宽度，文字仍然清晰。
+// 长边仍需低于 OpenAI 等接口的单边 8192px 上限，否则历史里一张超限的图会让整个会话每轮都 400 (#2391)
+internal const val MAX_IMAGE_PIXELS = 4_000_000L
+internal const val MAX_IMAGE_DIMENSION = 8_000
 
 private fun File.compressAndEncode(
     mimeType: String,
@@ -291,7 +292,7 @@ private fun File.guessMimeType(): Result<String> = runCatching {
                 "heic", "heix", "heim", "heis",
                 "hevc", "hevx", "hevm", "hevs",
                 "mif1", "msf1", "heif",
-                    -> return@runCatching "image/heic"
+                -> return@runCatching "image/heic"
 
                 "avif", "avis" -> return@runCatching "image/avif"
             }

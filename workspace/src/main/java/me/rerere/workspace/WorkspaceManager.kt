@@ -25,14 +25,34 @@ class WorkspaceManager(
         if (type == WorkspaceType.TOOLCHAIN) toolchainShellRunner ?: shellRunner else shellRunner
     private val fileSystem = WorkspaceFileSystem(config)
 
-    // 按 target 长度降序, 保证 /a/b 优先于 /a 匹配
-    private val sortedBindMounts = bindMounts.sortedByDescending { it.target.trimEnd('/').length }
+    /**
+     * 工作区的目录约定。
+     *
+     * [extraMounts] 是单个工作区自己的挂载 (如用户配置的外部存储目录), 叠加在全局挂载表之后;
+     * 下面凡是带这个参数的方法, 调用方需传入同一份列表, 否则 PRoot 内外看到的路径会对不上。
+     */
+    fun layout(extraMounts: List<WorkspaceBindMount> = emptyList()): WorkspaceLayout {
+        val (writable, approval) = mountsOf(extraMounts).partition { it.writable }
+        return WorkspaceLayout(
+            workspaceDir = ROOTFS_WORKSPACE_DIR,
+            writableRoots = listOf(ROOTFS_WORKSPACE_DIR, "/tmp") + writable.map { it.target.trimEnd('/') },
+            approvalRoots = approval.map { it.target.trimEnd('/') },
+        )
+    }
 
-    val layout = WorkspaceLayout(
-        workspaceDir = ROOTFS_WORKSPACE_DIR,
-        writableRoots = listOf(ROOTFS_WORKSPACE_DIR, "/tmp") +
-            bindMounts.filter { it.writable }.map { it.target.trimEnd('/') },
-    )
+    private fun mountsOf(extraMounts: List<WorkspaceBindMount>): List<WorkspaceBindMount> =
+        if (extraMounts.isEmpty()) bindMounts else bindMounts + extraMounts
+
+    /**
+     * PRoot 会跳过不存在的源目录, 这时 Rootfs 里对应路径落回 Rootfs 自身:
+     * 写入能「成功」, 文件却不在挂载源里, 文件工具也读不到。工作区挂载失效时直接报错。
+     */
+    private fun requireMountsAvailable(extraMounts: List<WorkspaceBindMount>) {
+        val unavailable = extraMounts.filterNot { it.source.isDirectory }
+        if (unavailable.isNotEmpty()) {
+            throw WorkspaceMountUnavailableException(unavailable.map { it.target })
+        }
+    }
 
     init {
         baseDir.mkdirs()
@@ -42,8 +62,9 @@ class WorkspaceManager(
         root: String,
         shellCompatibilityMode: Boolean = false,
         type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
     ): WorkspaceBackend =
-        LocalWorkspaceBackend(this, root, shellCompatibilityMode, type)
+        LocalWorkspaceBackend(this, root, shellCompatibilityMode, type, extraMounts)
 
     /**
      * 某个工作区应该用的根目录：工具链工作区优先用公共目录。
@@ -193,11 +214,17 @@ class WorkspaceManager(
      * 可以直接用文件 IO 访问, 无需经过 PRoot; 只是 Rootfs 目录里对应位置是个空挂载点,
      * 按 [WorkspaceStorageArea.LINUX] 解析必然落空。
      */
-    fun resolveRootfsPath(root: String, path: String, type: WorkspaceType = WorkspaceType.LOCAL): RootfsLocation {
+    fun resolveRootfsPath(
+        root: String,
+        path: String,
+        type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): RootfsLocation {
         val trimmed = path.trim().trimEnd('/').ifBlank { "/" }
         require(trimmed.startsWith("/")) { "Rootfs path must be absolute: $path" }
 
-        sortedBindMounts.forEach { mount ->
+        // 按 target 长度降序, 保证 /a/b 优先于 /a 匹配
+        mountsOf(extraMounts).sortedByDescending { it.target.trimEnd('/').length }.forEach { mount ->
             val target = mount.target.trimEnd('/')
             if (trimmed == target) return RootfsLocation(mount.source, "")
             if (trimmed.startsWith("$target/")) {
@@ -220,18 +247,33 @@ class WorkspaceManager(
         return RootfsLocation(linuxDir(root, type), trimmed.trimStart('/'))
     }
 
-    fun rootfsFileSize(root: String, path: String, type: WorkspaceType = WorkspaceType.LOCAL): Long =
-        resolveRootfsFile(root, path).also { it.requireReadableFile(path) }.length()
+    fun rootfsFileSize(
+        root: String,
+        path: String,
+        type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): Long = resolveRootfsFile(root, path, type, extraMounts).also { it.requireReadableFile(path) }.length()
 
-    fun exportRootfsFile(root: String, path: String, outputStream: OutputStream, type: WorkspaceType = WorkspaceType.LOCAL) {
-        val file = resolveRootfsFile(root, path)
+    fun exportRootfsFile(
+        root: String,
+        path: String,
+        outputStream: OutputStream,
+        type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ) {
+        val file = resolveRootfsFile(root, path, type, extraMounts)
         file.requireReadableFile(path)
         outputStream.use { out -> file.inputStream().use { it.copyTo(out) } }
     }
 
     /** Rootfs 内绝对路径对应的宿主机文件, 不检查是否存在 */
-    fun resolveRootfsFile(root: String, path: String, type: WorkspaceType = WorkspaceType.LOCAL): File {
-        val location = resolveRootfsPath(root, path, type)
+    fun resolveRootfsFile(
+        root: String,
+        path: String,
+        type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): File {
+        val location = resolveRootfsPath(root, path, type, extraMounts)
         return fileSystem.resolve(location.rootDir, location.relativePath)
     }
 
@@ -283,26 +325,52 @@ class WorkspaceManager(
         stdin: ByteArray? = null,
         shellCompatibilityMode: Boolean = false,
         type: WorkspaceType = WorkspaceType.LOCAL,
-    ): WorkspaceCommandResult {
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): WorkspaceCommandResult = runnerFor(type).execute(
+        shellContext(root, command, cwd, timeoutMillis, stdin, shellCompatibilityMode, type, extraMounts)
+    )
+
+    fun startBackgroundCommand(
+        root: String,
+        command: String,
+        cwd: String,
+        id: String,
+        shellCompatibilityMode: Boolean = false,
+        type: WorkspaceType = WorkspaceType.LOCAL,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): WorkspaceBackgroundCommand = runnerFor(type).startBackground(
+        shellContext(root, command, cwd, 0, null, shellCompatibilityMode, type, extraMounts),
+        id,
+    )
+
+    private fun shellContext(
+        root: String,
+        command: String,
+        cwd: String,
+        timeoutMillis: Long,
+        stdin: ByteArray?,
+        shellCompatibilityMode: Boolean,
+        type: WorkspaceType,
+        extraMounts: List<WorkspaceBindMount>,
+    ): WorkspaceShellContext {
         require(command.isNotBlank()) { "Command is required" }
+        requireMountsAvailable(extraMounts)
         val workingDir = fileSystem.resolve(filesDir(root, type), cwd)
         require(workingDir.exists()) { "Working directory does not exist: $cwd" }
         require(workingDir.isDirectory) { "Working path is not a directory: $cwd" }
 
-        return runnerFor(type).execute(
-            WorkspaceShellContext(
-                root = root,
-                command = command,
-                cwd = cwd,
-                filesDir = filesDir(root, type),
-                linuxDir = linuxDir(root, type),
-                tempDir = tempDir(root, type),
-                workingDir = workingDir,
-                timeoutMillis = timeoutMillis,
-                stdin = stdin,
-                bindMounts = bindMounts,
-                shellCompatibilityMode = shellCompatibilityMode,
-            )
+        return WorkspaceShellContext(
+            root = root,
+            command = command,
+            cwd = cwd,
+            filesDir = filesDir(root, type),
+            linuxDir = linuxDir(root, type),
+            tempDir = tempDir(root, type),
+            workingDir = workingDir,
+            timeoutMillis = timeoutMillis,
+            stdin = stdin,
+            bindMounts = mountsOf(extraMounts),
+            shellCompatibilityMode = shellCompatibilityMode,
         )
     }
 
@@ -317,16 +385,19 @@ class WorkspaceManager(
         root: String,
         shellCompatibilityMode: Boolean,
         type: WorkspaceType = WorkspaceType.LOCAL,
-    ): WorkspaceTerminalLaunch? =
-        runnerFor(type).terminalLaunch(
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): WorkspaceTerminalLaunch? {
+        requireMountsAvailable(extraMounts)
+        return runnerFor(type).terminalLaunch(
             WorkspaceTerminalContext(
                 filesDir = filesDir(root, type),
                 linuxDir = linuxDir(root, type),
                 tempDir = tempDir(root, type),
-                bindMounts = bindMounts,
+                bindMounts = mountsOf(extraMounts),
                 shellCompatibilityMode = shellCompatibilityMode,
             )
         )
+    }
 
     private fun requireValidRoot(root: String) {
         require(root.matches(ROOT_NAME_REGEX)) {

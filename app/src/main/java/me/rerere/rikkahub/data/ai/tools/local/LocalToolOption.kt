@@ -38,24 +38,8 @@ sealed class LocalToolOption {
     data object ChartDisplay : LocalToolOption()
 
     @Serializable
-    @SerialName("shell")
-    data object Shell : LocalToolOption()
-
-    @Serializable
-    @SerialName("files")
-    data object Files : LocalToolOption()
-
-    @Serializable
-    @SerialName("web_fetch")
-    data object WebFetch : LocalToolOption()
-
-    @Serializable
-    @SerialName("search_code")
-    data object SearchCode : LocalToolOption()
-
-    @Serializable
-    @SerialName("file_tree")
-    data object FileTree : LocalToolOption()
+    @SerialName("phone_use")
+    data object PhoneUse : LocalToolOption()
 
     /** 原生工具链 CLI（run_cli）：在聚合后的多扩展环境里执行命令。 */
     @Serializable

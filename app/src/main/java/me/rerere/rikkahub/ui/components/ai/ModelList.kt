@@ -74,6 +74,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.filterByKeywords
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -239,7 +240,7 @@ internal fun ModelSelectorButton(
                 ) {
                     Icon(
                         imageVector = HugeIcons.Cancel01,
-                        contentDescription = "Clear"
+                        contentDescription = stringResource(R.string.clear)
                     )
                 }
             }
@@ -305,7 +306,7 @@ internal fun ModelField(
             if (onClear != null && model != null) {
                 Icon(
                     imageVector = HugeIcons.Cancel01,
-                    contentDescription = "Clear",
+                    contentDescription = stringResource(R.string.clear),
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable(onClick = onClear),
@@ -741,8 +742,7 @@ private fun ColumnScope.ModelList(
                                 onClick = {
                                     coroutineScope.launch {
                                         settingsStore.update { settings ->
-                                            // 按最新设置判断是否已收藏，连点时界面上的 favorite 还没刷新，会重复追加
-                                            if (model.id in settings.favoriteModels) {
+                                            if (favorite) {
                                                 settings.copy(
                                                     favoriteModels = settings.favoriteModels.filter { it != model.id }
                                                 )
@@ -851,11 +851,11 @@ private fun ModelItem(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // 模型名独占第一行：左边缘和头像对齐，右边缘到心形按钮之后，
-            // 最多两行，超长才省略（原先被头像挤占宽度，名字很早就被截成 "trae-cn/deepse…"）
+            // 最多一行，超长才省略（原先被头像挤占宽度，名字很早就被截成 "trae-cn/deepse…"）
             Text(
                 text = model.displayName,
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )

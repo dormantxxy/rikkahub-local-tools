@@ -30,8 +30,8 @@ class FileEncoderExifTransformTest {
         val target = calculateImageTargetSize(
             width = 1272,
             height = 2800,
-            maxDimension = MAX_DIMENSION,
-            maxPixels = MAX_PIXELS
+            maxDimension = MAX_IMAGE_DIMENSION,
+            maxPixels = MAX_IMAGE_PIXELS
         )
 
         assertEquals(ImageSize(1272, 2800), target)
@@ -42,11 +42,11 @@ class FileEncoderExifTransformTest {
         val target = calculateImageTargetSize(
             width = 4000,
             height = 3000,
-            maxDimension = MAX_DIMENSION,
-            maxPixels = MAX_PIXELS
+            maxDimension = MAX_IMAGE_DIMENSION,
+            maxPixels = MAX_IMAGE_PIXELS
         )
 
-        assertTrue(target.width.toLong() * target.height <= MAX_PIXELS)
+        assertTrue(target.width.toLong() * target.height <= MAX_IMAGE_PIXELS)
         // 只按需缩小，不会因为 2 的幂次采样缩过头
         assertTrue(target.width.toLong() * target.height > 3_900_000L)
         assertEquals(4.0 / 3.0, target.width.toDouble() / target.height, 0.01)
@@ -57,23 +57,37 @@ class FileEncoderExifTransformTest {
         val target = calculateImageTargetSize(
             width = 100,
             height = 20_000,
-            maxDimension = MAX_DIMENSION,
-            maxPixels = MAX_PIXELS
+            maxDimension = MAX_IMAGE_DIMENSION,
+            maxPixels = MAX_IMAGE_PIXELS
         )
 
-        assertEquals(ImageSize(50, 10_000), target)
+        assertEquals(ImageSize(40, 8_000), target)
+    }
+
+    @Test
+    fun `long screenshots under pixel budget should still fit provider dimension limit`() {
+        // #2391：400x9000 只有 3.6M 像素，但长边超过 OpenAI 单边 8192px 上限
+        val target = calculateImageTargetSize(
+            width = 400,
+            height = 9_000,
+            maxDimension = MAX_IMAGE_DIMENSION,
+            maxPixels = MAX_IMAGE_PIXELS
+        )
+
+        assertTrue(maxOf(target.width, target.height) <= 8192)
+        assertEquals(ImageSize(355, 8_000), target)
     }
 
     @Test
     fun `sample size should not go below target size`() {
+        // 4000x3000 缩到约 2309x1732：采样 2 会变成 2000x1500，比目标还小，只能采样 1
         assertEquals(1, calculateImageInSampleSize(4000, 3000, targetWidth = 2309, targetHeight = 1732))
+        // 8000x6000 采样 2 后 4000x3000 仍大于目标，采样 4 后 2000x1500 小于目标
         assertEquals(2, calculateImageInSampleSize(8000, 6000, targetWidth = 2309, targetHeight = 1732))
         assertEquals(1, calculateImageInSampleSize(1272, 2800, targetWidth = 1272, targetHeight = 2800))
     }
 
     companion object {
-        private const val MAX_PIXELS = 4_000_000L
-        private const val MAX_DIMENSION = 10_000
         private const val ORIENTATION_UNDEFINED = 0
         private const val ORIENTATION_NORMAL = 1
         private const val ORIENTATION_FLIP_HORIZONTAL = 2

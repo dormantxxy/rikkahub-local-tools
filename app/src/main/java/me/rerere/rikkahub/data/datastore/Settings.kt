@@ -53,6 +53,9 @@ data class Settings(
     val translateTargetLanguage: String = "zh-CN",
     val enableSuggestion: Boolean = true,
     val suggestionPrompt: String = DEFAULT_SUGGESTION_PROMPT,
+    // 回复结束后上下文占用达到聊天模型上下文窗口的 autoCompressThreshold 时自动压缩历史
+    val enableAutoCompress: Boolean = true,
+    val autoCompressThreshold: Float = 0.8f,
     val ocrModelId: Uuid = Uuid.random(),
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
@@ -85,7 +88,7 @@ data class Settings(
     val sponsorAlertDismissedAt: Int = 0,
 
     /** 回复结束后上下文占用达到阈值时自动压缩历史 */
-    val enableAutoCompress: Boolean = true,
+    val enableAutoCompress: Boolean = false,
     /** 触发自动压缩的上下文占用比例（相对模型 contextLength） */
     val autoCompressThreshold: Float = 0.8f,
     /** 自动压缩时保留最近的多少条消息不压缩（0 表示全部压缩） */
@@ -121,6 +124,18 @@ enum class ChatFontFamily {
     CUSTOM,
 }
 
+// 发送消息后聊天列表怎么滚
+@Serializable
+enum class ChatScrollMode {
+    // 用户消息停在顶部，回复在下方展开
+    @SerialName("pin_message")
+    PIN_MESSAGE,
+
+    // 滚到底部并跟随回复输出
+    @SerialName("follow_reply")
+    FOLLOW_REPLY,
+}
+
 @Serializable
 enum class BackgroundEffectType {
     @SerialName("blur")
@@ -140,18 +155,31 @@ enum class ConversationSortOrder {
 }
 
 @Serializable
+enum class ChainOfThoughtStyle {
+    // 卡片包裹，步骤之间用时间线串起来
+    @SerialName("card")
+    CARD,
+
+    // 无容器，步骤以图标 + 文字平铺在消息流里
+    @SerialName("text")
+    TEXT,
+}
+
+@Serializable
 data class DisplaySetting(
     val userAvatar: Avatar = Avatar.Dummy,
     val userNickname: String = "",
     val showUserAvatar: Boolean = true,
     val showAssistantBubble: Boolean = false,
+    val splitAssistantBubbleByParagraph: Boolean = false,
     val bubbleOpacity: Float = 1.0f,
-    val showModelIcon: Boolean = true,
-    val showModelName: Boolean = true,
+    val showModelIcon: Boolean = false,
+    val showModelName: Boolean = false,
     val showDateTimeInMessage: Boolean = false,
     val showTokenUsage: Boolean = true,
     val showThinkingContent: Boolean = true,
     val autoCloseThinking: Boolean = true,
+    val chainOfThoughtStyle: ChainOfThoughtStyle = ChainOfThoughtStyle.CARD,
     val updateCheckDisabledUntilEpochMillis: Long = 0L,
     val showMessageJumper: Boolean = true,
     val messageJumperOnLeft: Boolean = false,
@@ -171,7 +199,8 @@ data class DisplaySetting(
     val pasteLongTextAsFile: Boolean = false,
     val pasteLongTextThreshold: Int = 1000,
     val sendOnEnter: Boolean = false,
-    val enableAutoScroll: Boolean = true,
+    val chatScrollMode: ChatScrollMode = ChatScrollMode.FOLLOW_REPLY,
+    val swipeToConversationMap: Boolean = true,
     val enableLatexRendering: Boolean = true,
     val enableQuoteHighlight: Boolean = false,
     val enableBlurEffect: Boolean = false,

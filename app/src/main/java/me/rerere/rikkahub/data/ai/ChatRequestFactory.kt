@@ -10,6 +10,7 @@ import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
+import me.rerere.ai.agent.expandNotices
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
@@ -120,6 +121,7 @@ class ChatRequestFactory(
                 settings = settings,
                 assistant = assistant,
                 model = model,
+                conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
             ),
         )
@@ -127,14 +129,14 @@ class ChatRequestFactory(
 
     /**
      * 本轮交给 runAgent 的请求和钩子。[messages] 的最后一条是助手消息时从它继续，否则新建一条助手消息。
-     * [processingStatus] 用来显示 OCR 这类输入转换的进度。
-     * [pauseAfterTools] 在一批工具执行完之后调用，返回 true 时这次运行以 Paused 结束，
-     * 调用方可以在这里压缩上下文后重开一轮。
+     * [processingStatus] 用来显示 OCR 这类输入转换的进度；[takePendingParts] 取出要在请求模型前写进助手消息的通知。
+     * [pauseAfterTools] 在一批工具执行完之后调用，返回 true 时这次运行以 Paused 结束。
      */
     fun createAgent(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?>,
+        takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         pauseAfterTools: (UIMessage) -> Boolean = { false },
     ): Pair<AgentRequest, AgentHooks> {
         val request = AgentRequest(
@@ -166,6 +168,8 @@ class ChatRequestFactory(
                         .onGenerationFinish(outputTransformers, context, turn.model, turn.assistant, turn.settings)
                 }
 
+            override suspend fun pendingParts() = takePendingParts()
+
             override suspend fun shouldPause(message: UIMessage) = pauseAfterTools(message)
         }
         return request to hooks
@@ -184,10 +188,9 @@ class ChatRequestFactory(
         compressPrompt: String,
     ): String {
         // 组装请求要把全部历史过一遍输入转换器，长对话要算好几秒：不能放在调用方的主线程上，
-        // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完。
-        val work = CoroutineScope(Dispatchers.IO).async {
-            requestCompressionSummary(turn, messages, compressPrompt)
-        }
+        // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完；
+        // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
+        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt) }
         return try {
             work.await()
         } finally {
@@ -263,7 +266,7 @@ class ChatRequestFactory(
             settings = turn.settings,
             processingStatus = processingStatus,
             workspaceCwd = turn.workspaceCwd,
-        )
+        ).expandNotices()
         val params = TextGenerationParams(
             model = turn.model,
             temperature = assistant.temperature,
@@ -282,6 +285,26 @@ class ChatRequestFactory(
             sessionId = turn.conversationId.toString(),
         )
         return StepRequest(requestMessages, params)
+    }
+}
+
+private const val CONTINUATION_HINT =
+    "The conversation history before this point was replaced by the summary above. " +
+        "If a task was in progress, continue it from where it left off: do not reply to the summary itself, " +
+        "and do not ask the user to repeat anything."
+
+/**
+ * 检查点后面不是用户消息时（一轮中途压缩，后面直接是助手的回复或什么都没有），告诉模型接着干活，
+ * 否则它会把摘要当成用户发来的内容去回应。
+ *
+ * 按"后面不是用户消息"而不是"在末尾"判断：这一轮之后的请求里检查点仍然带着这段话，前缀不变，不影响提示词缓存。
+ */
+internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
+    val index = indexOfLast { it.isContextCheckpoint }
+    if (index < 0 || getOrNull(index + 1)?.role == MessageRole.USER) return this
+    val checkpoint = this[index]
+    return toMutableList().also {
+        it[index] = checkpoint.copy(parts = checkpoint.parts + UIMessagePart.Text(CONTINUATION_HINT))
     }
 }
 
