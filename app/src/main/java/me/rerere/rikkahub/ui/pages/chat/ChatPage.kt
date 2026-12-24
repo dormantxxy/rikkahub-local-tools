@@ -65,7 +65,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 import me.rerere.ai.provider.Model
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
@@ -313,7 +312,6 @@ private fun ChatPageContent(
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<UIMessage?>(null) }
     val hazeState = rememberHazeState()
     var showFilesSheet by remember { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
@@ -493,7 +491,10 @@ private fun ChatPageContent(
                     chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
                     vm.regenerateAtMessage(it)
                 },
-                onEdit = { editTarget = it },
+                onEdit = {
+                    inputState.editingMessage = it.id
+                    inputState.setContents(it.parts)
+                },
                 onForkMessage = {
                     scope.launch {
                         val fork = vm.forkMessage(message = it)
@@ -573,20 +574,6 @@ private fun ChatPageContent(
         }
     }
 
-    editTarget?.let { message ->
-        ChatMessageEditDialog(
-            message = message,
-            onDismiss = { editTarget = null },
-            onSave = { parts ->
-                vm.handleMessageEdit(parts, message.id)
-                editTarget = null
-            },
-            onSaveAndResend = { parts ->
-                vm.handleMessageEditAndResend(parts, message.id)
-                editTarget = null
-            },
-        )
-    }
 }
 
 @Composable

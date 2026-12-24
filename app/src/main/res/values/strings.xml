@@ -1987,9 +1987,6 @@
 <string name="setting_page_sponsor_alert_desc">You have launched the app over 100 times! If you enjoy using it, please consider supporting the developer.</string>
 <string name="setting_page_sponsor_alert_dismiss">Not Now</string>
 <string name="setting_page_sponsor_alert_title">Support the Developer</string>
-  <string name="edit_message_title">Edit message</string>
-  <string name="save_only">Save only</string>
-  <string name="save_and_resend">Save &amp; resend</string>
   <string name="spatial_plot_title">3D coordinate graph</string>
   <string name="spatial_plot_expand">Open full screen</string>
   <string name="spatial_plot_reset">Reset view</string>

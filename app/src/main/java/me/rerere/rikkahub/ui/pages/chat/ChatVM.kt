@@ -354,16 +354,6 @@ class ChatVM(
         }
     }
 
-    /** 编辑用户消息并重新生成：先停掉当前生成，保存后从该消息重新开一轮。 */
-    fun handleMessageEditAndResend(parts: List<UIMessagePart>, messageId: Uuid) {
-        if (parts.isEmptyInputMessage()) return
-        viewModelScope.launch {
-            chatService.stopGeneration(_conversationId)
-            chatService.editMessage(_conversationId, messageId, parts)
-            chatService.regenerateAtMessage(_conversationId, messageId)
-        }
-    }
-
     fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int) {
         viewModelScope.launch {
             chatService.compressConversation(_conversationId, additionalPrompt, keepRecentMessages).onFailure {

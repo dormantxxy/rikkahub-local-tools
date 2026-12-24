@@ -1989,9 +1989,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
 <string name="setting_page_sponsor_alert_desc">您已启动应用超过100次！如果您喜欢使用它，请考虑支持开发者。</string>
 <string name="setting_page_sponsor_alert_dismiss">暂不</string>
 <string name="setting_page_sponsor_alert_title">支持开发者</string>
-  <string name="edit_message_title">编辑消息</string>
-  <string name="save_only">仅保存</string>
-  <string name="save_and_resend">保存并重新发送</string>
   <string name="spatial_plot_title">三维坐标图</string>
   <string name="spatial_plot_expand">全屏查看</string>
   <string name="spatial_plot_reset">重置视角</string>
