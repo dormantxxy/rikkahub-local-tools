@@ -139,7 +139,7 @@ data class SpatialPlotSpec(
                         val text = raw.replace("±", sign.toString())
                         val compiled = runCatching { PlotExpression.compile(text) }
                         if (compiled.isSuccess) {
-                            surfaces += SpatialSurface(raw, compiled.getOrNull(), plusMinus = true)
+                            surfaces += SpatialSurface(raw, compiled.getOrNull(), plusMinus = false)
                         } else {
                             errors += compiled.exceptionOrNull()?.message.orEmpty()
                         }

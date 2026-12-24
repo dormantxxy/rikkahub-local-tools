@@ -98,7 +98,7 @@ internal fun buildSpatialPlotTool(): Tool = Tool(
             }
         )
     },
-    execute = { args: JsonObject ->
+    execute = { args ->
         val spec = SpatialPlotSpec.fromJson(args)
         val payload = if (spec == null) {
             buildJsonObject {

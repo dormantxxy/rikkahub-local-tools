@@ -572,6 +572,21 @@ private fun ChatPageContent(
             )
         }
     }
+
+    editTarget?.let { message ->
+        ChatMessageEditDialog(
+            message = message,
+            onDismiss = { editTarget = null },
+            onSave = { parts ->
+                vm.handleMessageEdit(parts, message.id)
+                editTarget = null
+            },
+            onSaveAndResend = { parts ->
+                vm.handleMessageEditAndResend(parts, message.id)
+                editTarget = null
+            },
+        )
+    }
 }
 
 @Composable
@@ -645,20 +660,6 @@ private fun ChatFilesPickerSheet(
         )
     }
 
-    editTarget?.let { message ->
-        ChatMessageEditDialog(
-            message = message,
-            onDismiss = { editTarget = null },
-            onSave = { parts ->
-                vm.handleMessageEdit(parts, message.id)
-                editTarget = null
-            },
-            onSaveAndResend = { parts ->
-                vm.handleMessageEditAndResend(parts, message.id)
-                editTarget = null
-            },
-        )
-    }
 }
 
 @Composable

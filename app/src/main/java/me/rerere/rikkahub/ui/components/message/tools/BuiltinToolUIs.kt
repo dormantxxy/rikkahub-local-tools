@@ -54,7 +54,6 @@ import me.rerere.hugeicons.stroke.Book02
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ChartScatter
-import me.rerere.hugeicons.stroke.Codesandbox
 import me.rerere.hugeicons.stroke.Clipboard
 import me.rerere.hugeicons.stroke.Eraser
 import me.rerere.hugeicons.stroke.GlobalSearch
@@ -603,7 +602,7 @@ object CalendarCreateToolUI : ToolUIRenderer {
 object SpatialPlotToolUI : ToolUIRenderer {
     override val toolName: String = "plot_spatial"
 
-    override fun icon(context: ToolUIContext): ImageVector = HugeIcons.Codesandbox
+    override fun icon(context: ToolUIContext): ImageVector = HugeIcons.ChartScatter
 
     @Composable
     override fun title(context: ToolUIContext): String {

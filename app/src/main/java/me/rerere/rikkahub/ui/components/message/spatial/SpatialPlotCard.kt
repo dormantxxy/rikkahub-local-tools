@@ -46,8 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Cancel01
-import me.rerere.hugeicons.stroke.Codesandbox
 import me.rerere.hugeicons.stroke.Fullscreen
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.rikkahub.R
@@ -110,8 +110,8 @@ private class SpatialProjection(
         val width = dx * abs(cosYaw) + dy * abs(sinYaw)
         val height = (dx * abs(sinYaw) + dy * abs(cosYaw)) * abs(sinPitch) + dz * abs(cosPitch)
         return min(
-            size.width * 0.84f / max(0.01, width.toFloat()),
-            size.height * 0.84f / max(0.01, height.toFloat()),
+            size.width * 0.84f / max(0.01f, width.toFloat()),
+            size.height * 0.84f / max(0.01f, height.toFloat()),
         )
     }
 
@@ -154,7 +154,7 @@ fun SpatialPlotCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = HugeIcons.Codesandbox,
+                    imageVector = HugeIcons.ChartScatter,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.primary,
@@ -246,6 +246,7 @@ private fun SpatialCanvas(
     val axisColor = MaterialTheme.colorScheme.outline
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val pointColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
 
     Canvas(
         modifier = modifier
@@ -258,7 +259,7 @@ private fun SpatialCanvas(
         drawSegments(projection, spec)
         drawPoints(projection, spec, pointColor, measurer, textColor)
         if (spec.error != null) {
-            val style = TextStyle(color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            val style = TextStyle(color = errorColor, fontSize = 12.sp)
             drawText(measurer, spec.error, topLeft = Offset(12f, 12f), style = style)
         }
     }
