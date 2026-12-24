@@ -134,7 +134,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                                     vm.updateSettings { latest -> latest.copy(autoCompressThreshold = value) }
                                 },
                                 valueRange = AUTO_COMPRESS_THRESHOLD_RANGE,
-                                steps = 8,
+                                steps = 16,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
