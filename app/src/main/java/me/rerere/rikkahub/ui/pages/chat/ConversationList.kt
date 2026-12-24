@@ -325,7 +325,8 @@ private fun ConversationItem(
     val dismissScope = rememberCoroutineScope()
     val dismissState = rememberSwipeToDismissBoxState(
         initialValue = SwipeToDismissBoxValue.Settled,
-        confirmValueChange = { it == SwipeToDismissBoxValue.EndToStart },
+        // 允许回到 Settled，否则取消删除后 snapTo 会被拒绝，条目会一直停在滑出状态
+        confirmValueChange = { it != SwipeToDismissBoxValue.StartToEnd },
         positionalThreshold = { totalDistance -> totalDistance * 0.4f },
     )
     // 和 MewHub 一样：滑到阈值松手、条目滑出后才弹确认框；取消再滑回来
