@@ -27,13 +27,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.res.stringResource
@@ -62,7 +62,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 private class SpatialCamera {
     var yaw by mutableFloatStateOf(-0.65f)
@@ -252,6 +251,7 @@ private fun SpatialCanvas(
 
     Canvas(
         modifier = modifier
+            .clipToBounds()
             .pointerInput(camera) { spatialGestures(camera) }
     ) {
         val projection = SpatialProjection(size, spec, camera.yaw, camera.pitch, camera.zoom, camera.pan)
