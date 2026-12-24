@@ -1985,4 +1985,10 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="workspace_detail_select_file">选择文件</string>
   <string name="workspace_detail_exit_selection">退出选择</string>
   <string name="workspace_detail_name_exists">已存在同名的文件或文件夹</string>
+<string name="setting_page_donate">赞助</string>
+<string name="setting_page_donate_desc">如果你喜欢这个应用，请赞助作者的工作</string>
+<string name="setting_page_sponsor_alert_confirm">捐赠</string>
+<string name="setting_page_sponsor_alert_desc">您已启动应用超过100次！如果您喜欢使用它，请考虑支持开发者。</string>
+<string name="setting_page_sponsor_alert_dismiss">暂不</string>
+<string name="setting_page_sponsor_alert_title">支持开发者</string>
 </resources>

@@ -1983,4 +1983,10 @@
   <string name="workspace_detail_select_file">Select file</string>
   <string name="workspace_detail_exit_selection">Exit selection</string>
   <string name="workspace_detail_name_exists">A file or folder with this name already exists</string>
+<string name="setting_page_donate">Donate</string>
+<string name="setting_page_donate_desc">If you like it, sponsor the author\'s work</string>
+<string name="setting_page_sponsor_alert_confirm">Donate</string>
+<string name="setting_page_sponsor_alert_desc">You have launched the app over 100 times! If you enjoy using it, please consider supporting the developer.</string>
+<string name="setting_page_sponsor_alert_dismiss">Not Now</string>
+<string name="setting_page_sponsor_alert_title">Support the Developer</string>
 </resources>
