@@ -351,23 +351,3 @@ internal fun backgroundTextGenerationParams(
 
 internal fun Settings.retryPolicy() =
     if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
-
-private const val CONTINUATION_HINT =
-    "The conversation history before this point was replaced by the summary above. " +
-        "If a task was in progress, continue it from where it left off: do not reply to the summary itself, " +
-        "and do not ask the user to repeat anything."
-
-/**
- * 检查点后面不是用户消息时（一轮中途压缩，后面直接是助手的回复或什么都没有），告诉模型接着干活，
- * 否则它会把摘要当成用户发来的内容去回应。
- *
- * 按"后面不是用户消息"而不是"在末尾"判断：这一轮之后的请求里检查点仍然带着这段话，前缀不变，不影响提示词缓存。
- */
-internal fun List<UIMessage>.withContinuationHint(): List<UIMessage> {
-    val index = indexOfLast { it.isContextCheckpoint }
-    if (index < 0 || getOrNull(index + 1)?.role == MessageRole.USER) return this
-    val checkpoint = this[index]
-    return toMutableList().also {
-        it[index] = checkpoint.copy(parts = checkpoint.parts + UIMessagePart.Text(CONTINUATION_HINT))
-    }
-}

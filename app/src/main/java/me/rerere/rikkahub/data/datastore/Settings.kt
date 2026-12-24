@@ -87,10 +87,6 @@ data class Settings(
     val backupReminderConfig: BackupReminderConfig = BackupReminderConfig(),
     val sponsorAlertDismissedAt: Int = 0,
 
-    /** 回复结束后上下文占用达到阈值时自动压缩历史 */
-    val enableAutoCompress: Boolean = false,
-    /** 触发自动压缩的上下文占用比例（相对模型 contextLength） */
-    val autoCompressThreshold: Float = 0.8f,
     /** 自动压缩时保留最近的多少条消息不压缩（0 表示全部压缩） */
     val autoCompressKeepRecent: Int = 0,
 ) {
