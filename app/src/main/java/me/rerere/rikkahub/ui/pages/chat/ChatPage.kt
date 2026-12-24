@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
@@ -40,7 +39,6 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +58,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Job
@@ -92,7 +89,6 @@ import me.rerere.rikkahub.ui.components.ai.BackgroundTasksSheet
 import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.ChatTopBarCapsule
-import me.rerere.rikkahub.ui.components.ai.chatInputHaze
 import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
@@ -338,16 +334,9 @@ private fun ChatPageContent(
         }.orEmpty()
     }
 
-    // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
-    // 概览页有自己的列表，切过去后跟着它判断
     val previewListState = rememberLazyListState()
     val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
-    }
-    val listScrolledUnderTopBar by remember(chatListState, previewListState) {
-        derivedStateOf {
-            if (previewMode) previewListState.canScrollBackward else chatListState.canScrollBackward
-        }
     }
 
     TTSAutoPlay(vm = vm, setting = setting, conversation = conversation)
@@ -371,8 +360,6 @@ private fun ChatPageContent(
                     bigScreen = bigScreen,
                     drawerState = drawerState,
                     onBack = if (imMode && !bigScreen) navController::popBackStack else null,
-                    hazeState = hazeState,
-                    showCapsuleBackground = listScrolledUnderTopBar,
                     onNewChat = {
                         navigateToChatPage(navController)
                     },
@@ -669,8 +656,6 @@ private fun TopBar(
     drawerState: DrawerState,
     bigScreen: Boolean,
     onBack: (() -> Unit)?,
-    hazeState: HazeState,
-    showCapsuleBackground: Boolean,
     onNewChat: () -> Unit,
     onShowOverview: () -> Unit,
     onExport: () -> Unit,
@@ -683,30 +668,11 @@ private fun TopBar(
         onUpdateTitle(it)
     }
 
-    // 开启模糊后，滚动到标题栏下方时整条顶栏一起模糊；按钮不再单独铺底，避免两层玻璃叠在一起
-    val useTopBarHaze = settings.displaySetting.enableBlurEffect
-    val capsuleBackground = showCapsuleBackground && !useTopBarHaze
-    Box {
-        if (useTopBarHaze && showCapsuleBackground) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .chatInputHaze(
-                        hazeState = hazeState,
-                        displaySetting = settings.displaySetting,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(0.dp),
-                    )
-            )
-        }
-        TopAppBar(
+    TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
         navigationIcon = {
             if (onBack != null) {
                 ChatTopBarCapsule(
-                    hazeState = hazeState,
-                    displaySetting = settings.displaySetting,
-                    showBackground = capsuleBackground,
                     modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                 ) {
                     IconButton(onClick = onBack) {
@@ -715,9 +681,6 @@ private fun TopBar(
                 }
             } else if (!bigScreen) {
                 ChatTopBarCapsule(
-                    hazeState = hazeState,
-                    displaySetting = settings.displaySetting,
-                    showBackground = capsuleBackground,
                     modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                 ) {
                     IconButton(
@@ -766,9 +729,6 @@ private fun TopBar(
         },
         actions = {
             ChatTopBarCapsule(
-                hazeState = hazeState,
-                displaySetting = settings.displaySetting,
-                showBackground = capsuleBackground,
                 modifier = Modifier.padding(start = 4.dp, end = 8.dp),
             ) {
                 IconButton(
@@ -786,8 +746,7 @@ private fun TopBar(
                 )
             }
         },
-        )
-    }
+    )
     titleState.EditStateContent { title, onUpdate ->
         AlertDialog(
             onDismissRequest = {

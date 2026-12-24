@@ -113,6 +113,7 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
                 val heightMode = if (height == null) View.MeasureSpec.AT_MOST else View.MeasureSpec.EXACTLY
 
                 handler.post {
+                    if (resumed) return@post
                     try {
                         composeViewContainer.measure(
                             View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),
@@ -122,6 +123,7 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
 
                         // 等 Compose 完成首帧和异步内容（图片/字体）渲染后再截图
                         handler.postDelayed({
+                            if (resumed) return@postDelayed
                             try {
                                 composeViewContainer.measure(
                                     View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),
