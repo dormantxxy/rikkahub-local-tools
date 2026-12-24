@@ -477,3 +477,14 @@ data class RootfsLocation(
     val rootDir: File,
     val relativePath: String,
 )
+
+/** 工作区挂载的源目录不存在或无权访问; 消息是英文, 会原样交给 AI, 界面按 [targets] 自行本地化 */
+class WorkspaceMountUnavailableException(
+    val targets: List<String>,
+) : IllegalArgumentException(
+    "Mounted directories are unavailable (missing, or storage permission not granted): " +
+        targets.joinToString() + ". Fix or remove them in the workspace settings."
+)
+
+/** 新建的目标已存在; 消息是英文, 界面自行本地化 */
+class WorkspacePathExistsException(path: String) : IllegalArgumentException("Path already exists: $path")
