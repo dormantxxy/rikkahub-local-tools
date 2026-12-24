@@ -204,6 +204,8 @@ data class DisplaySetting(
     val enableVolumeKeyScroll: Boolean = false,
     val volumeKeyScrollRatio: Float = 1.0f,
     val conversationSortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
+    /** 发送前把较早的大块工具输出换成一行占位，节省令牌 */
+    val pruneToolOutputs: Boolean = true,
 )
 
 @Serializable

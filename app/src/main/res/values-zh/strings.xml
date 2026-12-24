@@ -1997,4 +1997,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_message_tool_spatial_plot_with_title">三维坐标图：%1$s</string>
   <string name="setting_provider_page_api_key_multi_hint">多个 Key 可用逗号或换行分隔，请求会轮询使用。</string>
   <string name="delete_chat_confirm_title">删除这个对话？</string>
+  <string name="setting_display_page_prune_tool_outputs_title">裁剪旧工具输出</string>
+  <string name="setting_display_page_prune_tool_outputs_desc">发送前把较早的大块工具输出换成一行占位，节省长对话的令牌开销；聊天记录里的原文不变。</string>
 </resources>

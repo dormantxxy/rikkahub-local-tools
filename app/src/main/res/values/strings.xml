@@ -1995,4 +1995,6 @@
   <string name="chat_message_tool_spatial_plot_with_title">3D graph: %1$s</string>
   <string name="setting_provider_page_api_key_multi_hint">Separate multiple keys with commas or newlines; requests rotate through them.</string>
   <string name="delete_chat_confirm_title">Delete this chat?</string>
+  <string name="setting_display_page_prune_tool_outputs_title">Prune old tool outputs</string>
+  <string name="setting_display_page_prune_tool_outputs_desc">Before sending, replace older large tool outputs with a one-line placeholder. Saves tokens on long tool-heavy chats; the original output stays in the chat history.</string>
 </resources>

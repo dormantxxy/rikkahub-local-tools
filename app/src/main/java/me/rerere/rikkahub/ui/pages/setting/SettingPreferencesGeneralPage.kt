@@ -111,6 +111,17 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
             item {
                 CardGroup {
                     switchItem(
+                        checked = displaySetting.pruneToolOutputs,
+                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(pruneToolOutputs = it)) },
+                        supportingContent = { Text(stringResource(R.string.setting_display_page_prune_tool_outputs_desc)) },
+                        headlineContent = { Text(stringResource(R.string.setting_display_page_prune_tool_outputs_title)) },
+                    )
+                }
+            }
+
+            item {
+                CardGroup {
+                    switchItem(
                         checked = settings.enableAutoCompress,
                         onCheckedChange = {
                             vm.updateSettings { latest -> latest.copy(enableAutoCompress = it) }

@@ -1985,4 +1985,6 @@
 <string name="setting_page_sponsor_alert_desc">Du hast die App über 100 Mal gestartet! Wenn sie dir gefällt, erwäge bitte, den Entwickler zu unterstützen.</string>
 <string name="setting_page_sponsor_alert_dismiss">Nicht jetzt</string>
 <string name="setting_page_sponsor_alert_title">Entwickler unterstützen</string>
+  <string name="setting_display_page_prune_tool_outputs_title">Alte Tool-Ausgaben kürzen</string>
+  <string name="setting_display_page_prune_tool_outputs_desc">Ersetzt vor dem Senden ältere große Tool-Ausgaben durch einen einzeiligen Platzhalter, um Token in langen, tool-lastigen Chats zu sparen; der Originaltext bleibt im Verlauf erhalten.</string>
 </resources>
