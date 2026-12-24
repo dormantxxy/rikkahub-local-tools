@@ -193,7 +193,8 @@ fun ChatDrawerContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (false) { // update check disabled
-                UpdateCard(vm)
+                val updateState by vm.updateState.collectAsStateWithLifecycle()
+                UpdateCard(updateState)
             }
 
             BackupReminderCard(

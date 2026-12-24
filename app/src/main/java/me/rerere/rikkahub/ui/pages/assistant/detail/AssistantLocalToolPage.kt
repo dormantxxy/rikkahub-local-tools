@@ -225,8 +225,8 @@ private fun AssistantLocalToolContent(
                     },
                 )
             },
-            supportingContent = description,
-            headlineContent = title,
+            supportingContent = { Text(stringResource(description)) },
+            headlineContent = { Text(stringResource(title)) },
         )
     }
 
@@ -313,6 +313,13 @@ private fun AssistantLocalToolContent(
                 icon = HugeIcons.ChartLineData01,
                 title = R.string.assistant_page_local_tools_chart_display_title,
                 description = R.string.assistant_page_local_tools_chart_display_desc,
+            )
+            toolItem(
+                option = LocalToolOption.PhoneUse,
+                icon = HugeIcons.SmartPhone01,
+                title = R.string.assistant_page_local_tools_phone_use_title,
+                description = R.string.assistant_page_local_tools_phone_use_desc,
+                enabled = PhoneUseManager.isSupported,
             )
             toolItemRaw(option = LocalToolOption.Shell, icon = HugeIcons.ComputerTerminal01, title = "设备命令", description = "在设备上执行系统命令")
             toolItemRaw(
