@@ -323,15 +323,15 @@ private fun ConversationItem(
     val dismissScope = rememberCoroutineScope()
     val dismissState = rememberSwipeToDismissBoxState(
         initialValue = SwipeToDismissBoxValue.Settled,
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                showDeleteConfirm = true
-                true
-            } else {
-                false
-            }
-        },
+        confirmValueChange = { it == SwipeToDismissBoxValue.EndToStart },
+        positionalThreshold = { totalDistance -> totalDistance * 0.4f },
     )
+    // 和 MewHub 一样：滑到阈值松手、条目滑出后才弹确认框；取消再滑回来
+    LaunchedEffect(dismissState.settledValue) {
+        if (dismissState.settledValue == SwipeToDismissBoxValue.EndToStart) {
+            showDeleteConfirm = true
+        }
+    }
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = {
