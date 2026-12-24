@@ -1364,7 +1364,7 @@
   <string name="skills_page_search_placeholder">Search skills</string>
   <string name="skills_page_search_no_result">No matching skills</string>
   <string name="assistant_page_local_tools_chart_display_title">Chart Display</string>
-  <string name="assistant_page_local_tools_chart_display_desc">Let the AI display line, bar, and scatter charts</string>
+  <string name="assistant_page_local_tools_chart_display_desc">Let the AI display line, bar, scatter charts and interactive 3D coordinate graphs</string>
   <string name="chat_message_tool_chart_display">Display chart</string>
   <string name="chat_message_tool_chart_display_with_title">Display chart: %1$s</string>
   <string name="error_fast_model_not_found">Fast model not found. Please select one in settings.</string>
@@ -1987,4 +1987,13 @@
 <string name="setting_page_sponsor_alert_desc">You have launched the app over 100 times! If you enjoy using it, please consider supporting the developer.</string>
 <string name="setting_page_sponsor_alert_dismiss">Not Now</string>
 <string name="setting_page_sponsor_alert_title">Support the Developer</string>
+  <string name="edit_message_title">Edit message</string>
+  <string name="save_only">Save only</string>
+  <string name="save_and_resend">Save & resend</string>
+  <string name="spatial_plot_title">3D coordinate graph</string>
+  <string name="spatial_plot_expand">Open full screen</string>
+  <string name="spatial_plot_reset">Reset view</string>
+  <string name="spatial_plot_hint">Drag to rotate · two fingers to pan and zoom</string>
+  <string name="chat_message_tool_spatial_plot">3D graph</string>
+  <string name="chat_message_tool_spatial_plot_with_title">3D graph: %1$s</string>
 </resources>

@@ -38,6 +38,7 @@ import kotlin.time.DurationUnit
 import me.rerere.rikkahub.utils.JsonInstant
 
 internal const val CHART_DISPLAY_TOOL_NAME = "chart_display"
+internal const val SPATIAL_PLOT_TOOL_NAME = "plot_spatial"
 
 /**
  * 思考步骤类型，用于分组 Reasoning、客户端 Tool、ServerTool 和 Notice
@@ -279,8 +280,12 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
 }
 
 private fun UIMessagePart.Tool.isSuccessfulChartDisplay(): Boolean {
-    if (toolName != CHART_DISPLAY_TOOL_NAME || !isExecuted) return false
+    if (toolName != CHART_DISPLAY_TOOL_NAME && toolName != SPATIAL_PLOT_TOOL_NAME) return false
+    if (!isExecuted) return false
     val outputText = output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
     val result = runCatching { JsonInstant.parseToJsonElement(outputText) }.getOrNull() as? JsonObject
+    if (toolName == SPATIAL_PLOT_TOOL_NAME) {
+        return result?.get("success")?.toString() == "true" || result?.get("type")?.toString()?.contains("spatial_plot") == true
+    }
     return (result?.get("success") as? JsonPrimitive)?.booleanOrNull == true
 }

@@ -121,6 +121,9 @@ import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.ui.charts.ChartCard
+import me.rerere.rikkahub.data.ai.spatial.SpatialPlotSpec
+import me.rerere.rikkahub.ui.components.message.SPATIAL_PLOT_TOOL_NAME
+import me.rerere.rikkahub.ui.components.message.spatial.SpatialPlotCard
 import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.components.BitmapComposer
 import java.io.FileOutputStream
@@ -723,8 +726,13 @@ private fun ExportedChatMessage(
                     }
 
                     is MessagePartBlock.ChartBlock -> {
-                        val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }
-                        spec?.let { ChartCard(spec = it) }
+                        if (block.tool.toolName == SPATIAL_PLOT_TOOL_NAME) {
+                            val spec = remember(block.tool.input) { SpatialPlotSpec.fromJson(block.tool.inputAsJson()) }
+                            spec?.let { SpatialPlotCard(spec = it) }
+                        } else {
+                            val spec = remember(block.tool.input) { ChartSpec.fromJson(block.tool.inputAsJson()) }
+                            spec?.let { ChartCard(spec = it) }
+                        }
                     }
 
                     is MessagePartBlock.ContentBlock -> {

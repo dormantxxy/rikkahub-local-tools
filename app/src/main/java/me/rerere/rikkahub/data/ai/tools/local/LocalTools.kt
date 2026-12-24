@@ -82,6 +82,7 @@ class LocalTools(
     val calendarQueryTool by lazy { buildCalendarQueryTool(context) }
     val calendarCreateTool by lazy { buildCalendarCreateTool(context) }
     val chartDisplayTool by lazy { buildChartDisplayTool() }
+    val spatialPlotTool by lazy { buildSpatialPlotTool() }
 
     val phoneUseTool by lazy {
         buildPhoneUseTool(
@@ -149,7 +150,10 @@ class LocalTools(
             tools.add(calendarQueryTool)
             tools.add(calendarCreateTool)
         }
-        if (options.contains(LocalToolOption.ChartDisplay)) tools.add(chartDisplayTool)
+        if (options.contains(LocalToolOption.ChartDisplay)) {
+            tools.add(chartDisplayTool)
+            tools.add(spatialPlotTool)
+        }
         // run_shell（设备命令）依赖 root/Shizuku：无权限时不暴露
         if (options.contains(LocalToolOption.Shell) && privileged) {
             val shellTool = buildRunShellTool(shellExecutor, dir, toolchainExecutor, extensionInstaller)

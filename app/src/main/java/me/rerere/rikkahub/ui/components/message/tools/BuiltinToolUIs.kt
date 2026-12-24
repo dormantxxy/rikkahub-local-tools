@@ -54,6 +54,7 @@ import me.rerere.hugeicons.stroke.Book02
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ChartScatter
+import me.rerere.hugeicons.stroke.Codesandbox
 import me.rerere.hugeicons.stroke.Clipboard
 import me.rerere.hugeicons.stroke.Eraser
 import me.rerere.hugeicons.stroke.GlobalSearch
@@ -596,6 +597,22 @@ object CalendarCreateToolUI : ToolUIRenderer {
     override fun title(context: ToolUIContext): String {
         val eventTitle = context.arguments.getStringContent("title") ?: ""
         return stringResource(R.string.chat_message_tool_calendar_create, eventTitle)
+    }
+}
+
+object SpatialPlotToolUI : ToolUIRenderer {
+    override val toolName: String = "plot_spatial"
+
+    override fun icon(context: ToolUIContext): ImageVector = HugeIcons.Codesandbox
+
+    @Composable
+    override fun title(context: ToolUIContext): String {
+        val title = context.arguments.getStringContent("title")
+        return if (title.isNullOrBlank()) {
+            stringResource(R.string.chat_message_tool_spatial_plot)
+        } else {
+            stringResource(R.string.chat_message_tool_spatial_plot_with_title, title)
+        }
     }
 }
 

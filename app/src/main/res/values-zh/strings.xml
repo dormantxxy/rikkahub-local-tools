@@ -1365,7 +1365,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="skills_page_search_placeholder">搜索技能</string>
   <string name="skills_page_search_no_result">没有匹配的技能</string>
   <string name="assistant_page_local_tools_chart_display_title">图表显示</string>
-  <string name="assistant_page_local_tools_chart_display_desc">让 AI 显示折线图、柱状图和散点图</string>
+  <string name="assistant_page_local_tools_chart_display_desc">让 AI 显示折线图、柱状图、散点图和可交互的三维坐标图</string>
   <string name="chat_message_tool_chart_display">显示图表</string>
   <string name="chat_message_tool_chart_display_with_title">显示图表：%1$s</string>
   <string name="error_fast_model_not_found">未找到快速模型。请在设置中选择一个。</string>
@@ -1989,4 +1989,13 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
 <string name="setting_page_sponsor_alert_desc">您已启动应用超过100次！如果您喜欢使用它，请考虑支持开发者。</string>
 <string name="setting_page_sponsor_alert_dismiss">暂不</string>
 <string name="setting_page_sponsor_alert_title">支持开发者</string>
+  <string name="edit_message_title">编辑消息</string>
+  <string name="save_only">仅保存</string>
+  <string name="save_and_resend">保存并重新发送</string>
+  <string name="spatial_plot_title">三维坐标图</string>
+  <string name="spatial_plot_expand">全屏查看</string>
+  <string name="spatial_plot_reset">重置视角</string>
+  <string name="spatial_plot_hint">单指拖动旋转 · 双指平移和缩放</string>
+  <string name="chat_message_tool_spatial_plot">三维坐标图</string>
+  <string name="chat_message_tool_spatial_plot_with_title">三维坐标图：%1$s</string>
 </resources>
