@@ -505,8 +505,9 @@ private fun ConversationItem(
                         Text(stringResource(id = R.string.chat_page_delete))
                     },
                     onClick = {
-                        onDelete(conversation)
                         showDropdownMenu = false
+                        // 和 MewHub 一致：长按菜单里的删除也先确认，不直接删
+                        showDeleteConfirm = true
                     },
                     leadingIcon = {
                         Icon(HugeIcons.Delete01, null)

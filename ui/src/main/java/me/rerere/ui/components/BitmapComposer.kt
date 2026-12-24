@@ -19,6 +19,7 @@ import androidx.core.view.drawToBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -57,7 +58,8 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
         mainScope.launch {
             var container: FrameLayout? = null
             var decorView: ViewGroup? = null
-            var resumed = false
+            // 主线程的绘制回调和取消回调可能在不同线程先后到达，只认第一个
+            val finished = AtomicBoolean(false)
 
             fun cleanup() {
                 container?.let { view -> decorView?.removeView(view) }
@@ -65,8 +67,7 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
             }
 
             fun finish(block: () -> Unit) {
-                if (resumed) return
-                resumed = true
+                if (!finished.compareAndSet(false, true)) return
                 cleanup()
                 runCatching(block).onFailure { continuation.resumeWith(Result.failure(it)) }
             }
@@ -105,15 +106,16 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
                 decorView.addView(composeViewContainer)
 
                 continuation.invokeOnCancellation {
-                    resumed = true
-                    handler.post { cleanup() }
+                    if (finished.compareAndSet(false, true)) {
+                        handler.post { cleanup() }
+                    }
                 }
 
                 val widthMode = if (width == null) View.MeasureSpec.AT_MOST else View.MeasureSpec.EXACTLY
                 val heightMode = if (height == null) View.MeasureSpec.AT_MOST else View.MeasureSpec.EXACTLY
 
                 handler.post {
-                    if (resumed) return@post
+                    if (finished.get()) return@post
                     try {
                         composeViewContainer.measure(
                             View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),
@@ -123,7 +125,7 @@ class BitmapComposer(private val mainScope: CoroutineScope) {
 
                         // 等 Compose 完成首帧和异步内容（图片/字体）渲染后再截图
                         handler.postDelayed({
-                            if (resumed) return@postDelayed
+                            if (finished.get()) return@postDelayed
                             try {
                                 composeViewContainer.measure(
                                     View.MeasureSpec.makeMeasureSpec(contentWidthInPixels, widthMode),

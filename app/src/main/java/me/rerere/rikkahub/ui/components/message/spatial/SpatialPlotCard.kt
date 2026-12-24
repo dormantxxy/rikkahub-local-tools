@@ -240,7 +240,7 @@ private fun SpatialCanvas(
     modifier: Modifier = Modifier,
     camera: SpatialCamera = remember { SpatialCamera() },
 ) {
-    val meshes = remember(spec) { spec.sampleSurfaces(24) }
+    val meshes = remember(spec) { spec.sampleSurfaces(16) }
     val measurer = rememberTextMeasurer()
     val textColor = MaterialTheme.colorScheme.onSurfaceVariant
     val axisColor = MaterialTheme.colorScheme.outline
@@ -267,29 +267,38 @@ private fun SpatialCanvas(
 
 private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.spatialGestures(camera: SpatialCamera) {
     awaitPointerEventScope {
-    val down = awaitFirstDown(requireUnconsumed = false)
-    var lastCentroid = down.position
-    var lastDistance = 0f
-    while (true) {
-        val event = awaitPointerEvent()
-        val pressed = event.changes.filter { it.pressed }
-        if (pressed.isEmpty()) break
-        val centroid = pressed.fold(Offset.Zero) { acc, change -> acc + change.position } / pressed.size.toFloat()
-        if (pressed.size >= 2) {
-            val distance = (pressed[0].position - pressed[1].position).getDistance()
-            if (lastDistance > 0f && distance > 0f) {
-                camera.zoom = (camera.zoom * (distance / lastDistance)).coerceIn(0.25f, 8f)
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var lastCentroid = down.position
+        var lastDistance = 0f
+        var lastPointerCount = 1
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.filter { it.pressed }
+            if (pressed.isEmpty()) break
+            val centroid = pressed.fold(Offset.Zero) { acc, change -> acc + change.position } / pressed.size.toFloat()
+            val distance = if (pressed.size >= 2) {
+                (pressed[0].position - pressed[1].position).getDistance()
+            } else 0f
+            if (pressed.size != lastPointerCount) {
+                // 手指数量变化（第二指按下/一指抬起）时只重置基准，不应用这次位移，避免画面跳一下
+                lastPointerCount = pressed.size
+                lastCentroid = centroid
+                lastDistance = distance
+            } else {
+                if (pressed.size >= 2) {
+                    if (lastDistance > 0f && distance > 0f) {
+                        camera.zoom = (camera.zoom * (distance / lastDistance)).coerceIn(0.25f, 8f)
+                    }
+                    camera.pan += centroid - lastCentroid
+                    lastDistance = distance
+                } else {
+                    camera.yaw += (centroid.x - lastCentroid.x) / 300f
+                    camera.pitch = (camera.pitch + (centroid.y - lastCentroid.y) / 300f).coerceIn(-1.35f, 1.35f)
+                }
+                lastCentroid = centroid
             }
-            if (centroid != lastCentroid) camera.pan += centroid - lastCentroid
-            lastDistance = distance
-        } else {
-            camera.yaw += (centroid.x - lastCentroid.x) / 300f
-            camera.pitch = (camera.pitch + (centroid.y - lastCentroid.y) / 300f).coerceIn(-1.35f, 1.35f)
-            lastDistance = 0f
+            event.changes.forEach { if (it.positionChanged()) it.consume() }
         }
-        lastCentroid = centroid
-        event.changes.forEach { if (it.positionChanged()) it.consume() }
-    }
     }
 }
 
@@ -331,7 +340,7 @@ private fun DrawScope.drawSurfaces(
                 val pc = projection.project(c.x, c.y, c.z)
                 val pd = projection.project(d.x, d.y, d.z)
                 val depth = (projection.depth(a.x, a.y, a.z) + projection.depth(c.x, c.y, c.z)) / 2f
-                quads += Quad(listOf(pa, pb, pc, pd), depth, colors[mesh.surfaceIndex % colors.size])
+                quads += Quad(listOf(pa, pb, pc, pd), depth, colors[mesh.colorIndex % colors.size])
             }
         }
     }
@@ -446,12 +455,13 @@ private fun SurfaceLegend(
 ) {
     if (spec.surfaces.isEmpty() && spec.points.isEmpty()) return
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        spec.surfaces.distinctBy { it.raw }.forEachIndexed { index, surface ->
+        spec.surfaces.distinctBy { it.colorIndex }.forEach { surface ->
+            val color = colors[surface.colorIndex % colors.size]
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
                         .size(width = 14.dp, height = 3.dp)
-                        .background(colors[index % colors.size], RoundedCornerShape(2.dp))
+                        .background(color, RoundedCornerShape(2.dp))
                 )
                 Text(
                     text = surface.raw,

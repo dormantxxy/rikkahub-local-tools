@@ -64,11 +64,12 @@ data class SpatialSegment3(
 data class SpatialSurface(
     val raw: String,
     val expression: PlotExpression?,
-    val plusMinus: Boolean = false,
+    /** 同一表达式 ± 的两个分支共用一个颜色，图例按它去重 */
+    val colorIndex: Int,
 )
 
 data class SurfaceMesh(
-    val surfaceIndex: Int,
+    val colorIndex: Int,
     val stride: Int,
     val vertices: List<SpatialVertex?>,
 )
@@ -93,28 +94,26 @@ data class SpatialPlotSpec(
         if (surfaces.isEmpty()) return emptyList()
         val stride = divisions + 1
         val result = mutableListOf<SurfaceMesh>()
-        surfaces.forEachIndexed { index, surface ->
-            val expression = surface.expression ?: return@forEachIndexed
-            fun mesh(lower: Boolean): SurfaceMesh {
-                val vertices = ArrayList<SpatialVertex?>(stride * stride)
-                for (row in 0..divisions) {
-                    val y = yMin + (yMax - yMin) * row / divisions
-                    for (col in 0..divisions) {
-                        val x = xMin + (xMax - xMin) * col / divisions
-                        val z = runCatching { expression.evaluate(x, y) }.getOrDefault(Double.NaN)
-                        vertices += if (z.isFinite() && z >= zMin && z <= zMax) SpatialVertex(x, y, z) else null
-                    }
+        surfaces.forEach { surface ->
+            val expression = surface.expression ?: return@forEach
+            val vertices = ArrayList<SpatialVertex?>(stride * stride)
+            for (row in 0..divisions) {
+                val y = yMin + (yMax - yMin) * row / divisions
+                for (col in 0..divisions) {
+                    val x = xMin + (xMax - xMin) * col / divisions
+                    val z = runCatching { expression.evaluate(x, y) }.getOrDefault(Double.NaN)
+                    vertices += if (z.isFinite() && z >= zMin && z <= zMax) SpatialVertex(x, y, z) else null
                 }
-                return SurfaceMesh(index, stride, vertices)
             }
-            result += mesh(false)
-            if (surface.plusMinus) result += mesh(true)
+            result += SurfaceMesh(surface.colorIndex, stride, vertices)
         }
         return result
     }
 
     companion object {
         const val MAX_SURFACES = 6
+        /** ± 每个表达式最多两个分支 */
+        private const val MAX_SURFACE_BRANCHES = MAX_SURFACES * 2
         const val MAX_POINTS = 64
         const val MAX_SEGMENTS = 32
         private const val MAX_COORDINATE = 1_000_000.0
@@ -131,23 +130,19 @@ data class SpatialPlotSpec(
 
             val errors = mutableListOf<String>()
             val surfaces = mutableListOf<SpatialSurface>()
+            var nextColor = 0
             (obj["surfaces"] as? JsonArray)?.take(MAX_SURFACES)?.forEach { item ->
                 val raw = (item as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim().orEmpty()
                 if (raw.isEmpty()) return@forEach
-                if ('±' in raw) {
-                    listOf('+', '-').forEach { sign ->
-                        val text = raw.replace("±", sign.toString())
-                        val compiled = runCatching { PlotExpression.compile(text) }
-                        if (compiled.isSuccess) {
-                            surfaces += SpatialSurface(raw, compiled.getOrNull(), plusMinus = false)
-                        } else {
-                            errors += compiled.exceptionOrNull()?.message.orEmpty()
-                        }
-                    }
-                } else {
-                    val compiled = runCatching { PlotExpression.compile(raw) }
+                // ± 拆成两个分支，但共用一个颜色/图例项；两个分支是同一曲面的上下半
+                val branches = if ('±' in raw) listOf('+', '-') else listOf(null)
+                val colorIndex = nextColor++
+                branches.forEach { sign ->
+                    if (surfaces.size >= MAX_SURFACE_BRANCHES) return@forEach
+                    val text = if (sign == null) raw else raw.replace("±", sign.toString())
+                    val compiled = runCatching { PlotExpression.compile(text) }
                     if (compiled.isSuccess) {
-                        surfaces += SpatialSurface(raw, compiled.getOrNull())
+                        surfaces += SpatialSurface(raw, compiled.getOrNull(), colorIndex)
                     } else {
                         errors += compiled.exceptionOrNull()?.message.orEmpty()
                     }

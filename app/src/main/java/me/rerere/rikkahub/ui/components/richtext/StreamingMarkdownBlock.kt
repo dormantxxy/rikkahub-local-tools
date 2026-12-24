@@ -71,16 +71,34 @@ fun StreamingMarkdownBlock(
  * 返回 0 表示还不该拆分。
  */
 private fun stableMarkdownPrefixLength(text: String): Int {
-    var fenced = false
+    var fenceChar = '\u0000'
+    var fenceLength = 0
     var boundary = 0
     var lineStart = 0
     var i = 0
     while (i <= text.length) {
         if (i == text.length || text[i] == '\n') {
             val line = text.substring(lineStart, i)
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) fenced = !fenced
-            if (!fenced && line.isBlank() && lineStart > 0) {
+            // CommonMark 栅栏最多缩进 3 个空格；再深的缩进是代码内容，不是栅栏
+            val indent = line.takeWhile { it == ' ' }.length
+            val trimmed = if (indent <= 3) line.substring(indent) else null
+            val fence = trimmed?.takeIf { it.startsWith("```") || it.startsWith("~~~") }
+            if (fence != null) {
+                val ch = fence[0]
+                val len = fence.takeWhile { it == ch }.length
+                val rest = fence.substring(len)
+                if (fenceChar == '\u0000') {
+                    // 开栅栏：反引号栅栏的 info string 里不能带反引号，否则是行内代码
+                    if (ch == '~' || '`' !in rest) {
+                        fenceChar = ch
+                        fenceLength = len
+                    }
+                } else if (ch == fenceChar && len >= fenceLength && rest.isBlank()) {
+                    // 闭栅栏：同字符、不短于开头、后面只有空白
+                    fenceChar = '\u0000'
+                    fenceLength = 0
+                }
+            } else if (fenceChar == '\u0000' && line.isBlank() && lineStart > 0) {
                 // 空行本身也留在前缀里
                 boundary = (i + 1).coerceAtMost(text.length)
             }
