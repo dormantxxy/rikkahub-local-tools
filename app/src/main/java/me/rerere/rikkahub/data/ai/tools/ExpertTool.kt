@@ -1,0 +1,84 @@
+package me.rerere.rikkahub.data.ai.tools
+
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.Tool
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.Expert
+
+/** 派发给专家的结果正文上限，超出部分截断：主对话只需要结论，不需要专家的整段过程 */
+private const val MAX_EXPERT_RESULT_CHARS = 20_000
+
+/**
+ * 编排者把子任务派发给专家用的工具。
+ *
+ * [runExpert] 负责真正跑子代理并返回最终文本；专家在自己的上下文里执行，工具调用不会写进主对话，
+ * 主对话只留下这一条工具结果，避免长任务把上下文撑爆。
+ */
+fun buildExpertDispatchTool(
+    experts: List<Expert>,
+    runExpert: suspend (Expert, String) -> String,
+): Tool = Tool(
+    name = "send_message",
+    description = """
+        把子任务派发给指定专家，等待它在独立上下文中完成后返回结果。
+        专家看不到当前对话的历史，因此 message 要写成完整、自包含的任务说明。
+        expert_id 必须是「可用专家」列表里列出的 id。
+    """.trimIndent(),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("expert_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", "目标专家的 id")
+                })
+                put("message", buildJsonObject {
+                    put("type", "string")
+                    put("description", "派发给专家的完整任务说明（专家看不到当前对话）")
+                })
+            },
+            required = listOf("expert_id", "message"),
+        )
+    },
+    execute = { args ->
+        val obj = args.jsonObject
+        val expertId = obj["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val expert = experts.firstOrNull { it.id.toString() == expertId }
+        when {
+            expert == null -> listOf(
+                UIMessagePart.Text(
+                    buildJsonObject {
+                        put("error", "未知的 expert_id：$expertId")
+                        put("available_experts", experts.joinToString { it.id.toString() })
+                    }.toString()
+                )
+            )
+
+            message.isBlank() -> listOf(
+                UIMessagePart.Text(buildJsonObject { put("error", "message 不能为空") }.toString())
+            )
+
+            else -> {
+                val text = runExpert(expert, message).take(MAX_EXPERT_RESULT_CHARS)
+                listOf(
+                    UIMessagePart.Text(
+                        buildString {
+                            append("<expert_result expert_id=\"")
+                            append(expert.id)
+                            append("\" name=\"")
+                            append(expert.name)
+                            append("\">\n")
+                            append(text.trim())
+                            append("\n</expert_result>")
+                        }
+                    )
+                )
+            }
+        }
+    },
+)

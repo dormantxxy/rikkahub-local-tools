@@ -472,6 +472,7 @@ class ConversationRepository(
             customSystemPrompt = conversation.customSystemPrompt ?: "",
             modeInjectionIds = JsonInstant.encodeToString(conversation.modeInjectionIds),
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
+            expertIds = JsonInstant.encodeToString(conversation.expertIds),
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
@@ -495,6 +496,7 @@ class ConversationRepository(
             customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
             modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
+            expertIds = JsonInstant.decodeFromString(conversationEntity.expertIds),
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = conversationEntity.config.ifEmpty { null }?.let { JsonInstant.decodeFromString(it) },
@@ -542,6 +544,14 @@ class ConversationRepository(
 
     suspend fun updateCustomSystemPrompt(conversationId: Uuid, customSystemPrompt: String?) {
         conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
+    }
+
+    /** 当前对话召唤的专家，只更新这一列，不重写消息节点 */
+    suspend fun updateExpertIds(conversationId: Uuid, expertIds: List<Uuid>) {
+        conversationDAO.updateExpertIds(
+            id = conversationId.toString(),
+            expertIds = JsonInstant.encodeToString(expertIds),
+        )
     }
 
     suspend fun updateChatSuggestions(conversationId: Uuid, chatSuggestions: List<String>) {

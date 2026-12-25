@@ -7,10 +7,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
 import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.expandNotices
+import me.rerere.ai.agent.runAgent
 import me.rerere.ai.agent.withRetry
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
@@ -25,6 +28,7 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.buildExpertDispatchTool
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -43,9 +47,11 @@ import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
@@ -56,6 +62,9 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatRequestFactory"
+
+/** 派发给专家的工具名，子代理的工具集里要排除它，否则会无限递归 */
+private const val EXPERT_DISPATCH_TOOL_NAME = "send_message"
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
@@ -73,6 +82,8 @@ class ChatTurnContext(
     val workspaceCwd: String?,
     val memories: List<MemoryFile>,
     val tools: List<Tool>,
+    /** 当前对话已召唤的专家，空列表时与普通对话完全一致 */
+    val experts: List<Expert> = emptyList(),
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -109,7 +120,7 @@ class ChatRequestFactory(
         val model = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
-        return ChatTurnContext(
+        val base = ChatTurnContext(
             settings = settings,
             assistant = assistant,
             model = model,
@@ -118,6 +129,7 @@ class ChatRequestFactory(
             conversationSystemPrompt = conversation.customSystemPrompt,
             workspaceCwd = conversation.workspaceCwd,
             memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
+            // 先把工具定下来，再补 send_message：专家派发工具要引用本轮的上下文，构造顺序反了拿不到
             tools = chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
@@ -126,6 +138,109 @@ class ChatRequestFactory(
                 workspaceCwd = conversation.workspaceCwd,
             ),
         )
+        // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
+        val experts = settings.experts.filter { it.id in conversation.expertIds }
+        if (experts.isEmpty()) return base
+        val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
+            runExpert(base, expert, task)
+        }
+        return ChatTurnContext(
+            settings = base.settings,
+            assistant = base.assistant,
+            model = base.model,
+            providerSetting = base.providerSetting,
+            conversationId = base.conversationId,
+            conversationSystemPrompt = base.conversationSystemPrompt,
+            workspaceCwd = base.workspaceCwd,
+            memories = base.memories,
+            tools = base.tools + dispatchTool,
+            experts = experts,
+        )
+    }
+
+    /**
+     * 跑一个专家子代理：独立上下文、专家的模型/工具/技能，只把最终文本回传给编排者。
+     *
+     * 需要审批的工具在子代理里没有审批界面，遇到就中止并把原因回传，避免整轮对话卡住。
+     */
+    private suspend fun runExpert(context: ChatTurnContext, expert: Expert, task: String): String {
+        val settings = context.settings
+        val expertModel = expert.chatModelId
+            ?.let { settings.findModelById(it) }
+            ?: context.model
+        val providerSetting = expertModel.findProvider(settings.providers)
+            ?: context.providerSetting
+        // 专家可以有自己的工具子集；没配置就沿用会话助手的
+        val expertAssistant = context.assistant.copy(
+            id = expert.id,
+            name = expert.name.ifBlank { context.assistant.name },
+            systemPrompt = expert.systemPrompt,
+            chatModelId = expertModel.id,
+            temperature = expert.temperature ?: context.assistant.temperature,
+            localTools = expert.localTools ?: context.assistant.localTools,
+            enabledSkills = expert.enabledSkills ?: context.assistant.enabledSkills,
+            enableMemory = false,
+            enableRecentChatsReference = false,
+        )
+        val tools = chatToolFactory.createTools(
+            settings = settings,
+            assistant = expertAssistant,
+            model = expertModel,
+            conversationId = context.conversationId,
+            workspaceCwd = context.workspaceCwd,
+        ).filterNot { it.name == EXPERT_DISPATCH_TOOL_NAME }
+        val request = AgentRequest(
+            provider = usageRecorder.wrap(
+                providerManager.getProviderByType(providerSetting),
+                UsageTag(UsageSource.CHAT, context.assistant.id, context.conversationId),
+            ),
+            providerSetting = providerSetting,
+            messages = listOf(UIMessage.user(task)),
+            tools = tools,
+            // 子代理不流式：中间过程没人看，直接拿最终结果
+            stream = false,
+            maxSteps = expert.maxSteps.coerceIn(1, 64),
+            retry = settings.retryPolicy(),
+        )
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
+                val system = expert.systemPrompt.ifBlank { context.assistant.systemPrompt }
+                val requestMessages = buildList {
+                    if (system.isNotBlank()) add(UIMessage.system(prompt = system).copy(isSynthetic = true))
+                    addAll(messages)
+                }
+                return StepRequest(
+                    messages = requestMessages,
+                    params = TextGenerationParams(
+                        model = expertModel,
+                        temperature = expert.temperature ?: context.assistant.temperature,
+                        topP = context.assistant.topP,
+                        maxTokens = context.assistant.maxTokens,
+                        tools = tools,
+                        reasoningLevel = context.assistant.reasoningLevel,
+                        sessionId = context.conversationId.toString(),
+                    ),
+                )
+            }
+        }
+        var finishReason: AgentFinishReason? = null
+        var result = ""
+        runAgent(request, hooks).collect { event ->
+            when (event) {
+                is AgentEvent.Finished -> {
+                    finishReason = event.reason
+                    result = event.message.toText()
+                }
+
+                else -> Unit
+            }
+        }
+        val note = when (finishReason) {
+            is AgentFinishReason.AwaitingApproval -> "\n\n[专家需要审批工具调用，子代理已中止]"
+            AgentFinishReason.StepLimitReached -> "\n\n[已达到专家的步数上限，结果可能不完整]"
+            else -> ""
+        }
+        return result.trim() + note
     }
 
     /**
@@ -257,6 +372,11 @@ class ChatRequestFactory(
                     appendLine()
                     append(tool.systemPrompt(turn.model, messages))
                 }
+                // 召唤了专家：追加可用专家清单和派发规则，编排者据此决定把任务交给谁
+                if (turn.experts.isNotEmpty()) {
+                    appendLine()
+                    append(buildExpertDispatchPrompt(turn.experts, messages))
+                }
             }
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
@@ -361,3 +481,42 @@ internal fun backgroundTextGenerationParams(
 
 internal fun Settings.retryPolicy() =
     if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
+
+/**
+ * 编排者看到的专家清单与派发规则（对齐 WorkBuddy 的提示词）。
+ *
+ * 用户在本轮消息里 @ 了某个专家时追加一段强制派发：这类任务必须交给被点名的人，
+ * 模型不能自己答、也不能改派给别的专家。
+ */
+internal fun buildExpertDispatchPrompt(experts: List<Expert>, messages: List<UIMessage>): String {
+    val lastUserText = messages
+        .lastOrNull { it.role == MessageRole.USER && !it.isSynthetic && !it.isContextCheckpoint }
+        ?.toText()
+        .orEmpty()
+    val mentioned = experts.filter { expert ->
+        expert.name.isNotBlank() && lastUserText.contains("@${expert.name}")
+    }
+    return buildString {
+        appendLine("<available_experts>")
+        appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
+        appendLine("派发后等待子助理结果，再检查并汇总给用户；不要在等待期间把任务拿回来自己完成。")
+        appendLine("仅当没有任何可用同事或专家能合理处理本轮任务时，才直接回答。不要把这段上下文原样展示给用户。")
+        appendLine()
+        appendLine("可用专家：")
+        experts.forEach { expert ->
+            appendLine("- expert_id: ${expert.id}")
+            appendLine("  name: ${expert.name}")
+            if (expert.description.isNotBlank()) {
+                appendLine("  description: ${expert.description}")
+            }
+        }
+        if (mentioned.isNotEmpty()) {
+            appendLine()
+            appendLine("用户本轮消息中显式 @ 了以下同事。必须调用 send_message 派发给每个列出的 expert_id，并将 expert_id 设置为对应 agent_id。不要直接回答、不要改派给其他同事，也不要把这段上下文原样展示给用户。")
+            appendLine("<mentioned_experts>")
+            mentioned.forEach { appendLine("- expert_id: ${it.id}") }
+            appendLine("</mentioned_experts>")
+        }
+        append("</available_experts>")
+    }
+}

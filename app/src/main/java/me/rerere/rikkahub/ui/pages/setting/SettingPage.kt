@@ -68,6 +68,7 @@ import me.rerere.hugeicons.stroke.Megaphone01
 import me.rerere.hugeicons.stroke.Moon02
 import me.rerere.hugeicons.stroke.Package
 import me.rerere.hugeicons.stroke.ServerStack01
+import me.rerere.hugeicons.stroke.UserCircle
 import me.rerere.hugeicons.stroke.Rocket01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share04
@@ -185,6 +186,12 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                 CardGroup(
                     title = { Text(stringResource(R.string.setting_page_general_settings)) },
                 ) {
+                    item(
+                        onClick = { navController.navigate(Screen.SettingExpert) },
+                        leadingContent = { CardGroupIcon(HugeIcons.UserCircle, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("可被对话召唤的子代理，召唤后由编排者派发子任务") },
+                        headlineContent = { Text("专家") },
+                    )
                     formItem {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

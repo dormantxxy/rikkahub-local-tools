@@ -1307,6 +1307,15 @@ class ChatService(
         )
     }
 
+    /** 当前对话召唤/移除专家；之后这一轮的请求会带上可用专家清单和 send_message 工具 */
+    suspend fun updateConversationExperts(conversationId: Uuid, expertIds: List<Uuid>) {
+        updateColumn(
+            conversationId = conversationId,
+            transform = { it.copy(expertIds = expertIds) },
+            persist = { conversationRepo.updateExpertIds(conversationId, expertIds) },
+        )
+    }
+
     suspend fun updateTitle(conversationId: Uuid, title: String) {
         updateColumn(
             conversationId = conversationId,

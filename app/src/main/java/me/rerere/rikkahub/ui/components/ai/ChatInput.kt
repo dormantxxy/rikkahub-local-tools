@@ -144,6 +144,11 @@ fun ChatInput(
     onResumeMessageQueue: () -> Unit = {},
     runningBackgroundTasks: Int = 0,
     onShowBackgroundTasks: () -> Unit = {},
+    // 专家：设置里的全部专家 / 当前对话已召唤的专家
+    experts: List<me.rerere.rikkahub.data.model.Expert> = emptyList(),
+    expertTeams: List<me.rerere.rikkahub.data.model.ExpertTeam> = emptyList(),
+    summonedExpertIds: List<Uuid> = emptyList(),
+    onUpdateExperts: (List<Uuid>) -> Unit = {},
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
@@ -191,6 +196,10 @@ fun ChatInput(
 
     val asr = LocalASRState.current
     val asrState by asr.state.collectAsState()
+    var showExpertPicker by remember { mutableStateOf(false) }
+    val summonedExperts = remember(experts, summonedExpertIds) {
+        summonedExpertIds.mapNotNull { id -> experts.firstOrNull { it.id == id } }
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val soundEffectPlayer: SoundEffectPlayer = koinInject()
     LaunchedEffect(Unit) {
@@ -251,6 +260,14 @@ fun ChatInput(
                 hazeState = hazeState,
                 displaySetting = settings.displaySetting,
             )
+            // 已召唤的专家：点 chip 打开面板增减，点 × 移除
+            if (summonedExperts.isNotEmpty()) {
+                ExpertChipsRow(
+                    summoned = summonedExperts,
+                    onOpenPicker = { showExpertPicker = true },
+                    onRemove = { id -> onUpdateExperts(summonedExpertIds - id) },
+                )
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -315,6 +332,12 @@ fun ChatInput(
                                     state = modelListState,
                                     onlyIcon = true,
                                     modifier = Modifier,
+                                )
+
+                                // 召唤专家
+                                ExpertSummonButton(
+                                    count = summonedExperts.size,
+                                    onClick = { showExpertPicker = true },
                                 )
 
                                 // Reasoning
@@ -399,6 +422,19 @@ fun ChatInput(
         state = modelListState,
         onSelect = onUpdateChatModel,
     )
+
+    if (showExpertPicker) {
+        ExpertPickerSheet(
+            experts = experts,
+            teams = expertTeams,
+            selectedIds = summonedExpertIds,
+            onDismiss = { showExpertPicker = false },
+            onConfirm = { ids ->
+                showExpertPicker = false
+                onUpdateExperts(ids)
+            },
+        )
+    }
 }
 
 @Composable

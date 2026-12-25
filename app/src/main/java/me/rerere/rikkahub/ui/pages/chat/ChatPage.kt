@@ -463,6 +463,10 @@ private fun ChatPageContent(
                     },
                     onUpdateChatModel = vm::setChatModel,
                     onUpdateAssistant = vm::updateAssistant,
+                    experts = setting.experts,
+                    expertTeams = setting.expertTeams,
+                    summonedExpertIds = conversation.expertIds,
+                    onUpdateExperts = vm::updateConversationExperts,
                     onMoreClick = {
                         showFilesSheet = true
                     },
