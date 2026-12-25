@@ -1574,10 +1574,13 @@ class ChatService(
         val session = sessionManager.get(conversationId) ?: return
         val jobs = synchronized(session) {
             session.inbox.pause()
+            // 立即清空生成状态：点击停止后 UI 马上恢复，不必等待底层工具返回
+            session.setJob(null)
             session.cancelJobs()
         }
         if (jobs.isEmpty()) return
-        jobs.forEach { it.join() }
+        // 底层工具/网络取消可能很慢，最多等 2.5 秒收尾，避免停止后一直卡在生成状态
+        jobs.forEach { job -> kotlinx.coroutines.withTimeoutOrNull(2500) { job.join() } }
         if (session.isInitialized) finishInterruptedPendingTools(session)
     }
 }
