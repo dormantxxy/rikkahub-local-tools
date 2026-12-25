@@ -23,25 +23,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,23 +46,43 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.rerere.ai.provider.ModelType
+import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit03
+import me.rerere.hugeicons.stroke.Refresh
+import me.rerere.hugeicons.stroke.UserGroup
+import me.rerere.hugeicons.stroke.UserMultiple
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.ui.components.ai.EXPERT_ICON_OPTIONS
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
+import me.rerere.rikkahub.ui.components.ai.ModelField
+import me.rerere.rikkahub.ui.components.ai.ModelListSheet
+import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
+import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
+import me.rerere.rikkahub.ui.components.ui.ItemAction
+import me.rerere.rikkahub.ui.components.ui.ItemActionMenu
+import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.plus
+import me.rerere.ui.components.RikkaConfirmDialog
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
@@ -96,7 +111,7 @@ private val EXPERT_TOOL_LABELS: List<Pair<LocalToolOption, String>> = listOf(
 )
 
 /**
- * 专家管理：专家和专家团两个页签横向切换。
+ * 专家管理：专家和专家团用同一套胶囊切换按钮切换。
  */
 @Composable
 fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
@@ -104,6 +119,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     val skillManager: SkillManager = koinInject()
     val experts = settings.experts
     val teams = settings.expertTeams
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var skillNames by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -112,7 +128,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     }
 
     var tab by remember { mutableStateOf(0) }
-    var menuOpen by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
     var editingExpert by remember { mutableStateOf<Expert?>(null) }
     var creatingExpert by remember { mutableStateOf(false) }
     var editingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
@@ -122,89 +138,63 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
 
     Scaffold(
         topBar = {
-            Column {
-                TopAppBar(
-                    title = { Text("专家") },
-                    navigationIcon = { BackButton() },
-                    actions = {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(HugeIcons.Add01, contentDescription = "新建")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("新建专家") },
-                                onClick = {
-                                    menuOpen = false
-                                    tab = 0
-                                    creatingExpert = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("新建专家团") },
-                                onClick = {
-                                    menuOpen = false
-                                    tab = 1
-                                    creatingTeam = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("恢复内置专家") },
-                                onClick = {
-                                    menuOpen = false
-                                    vm.updateSettings { it.seedBuiltinExperts() }
-                                },
-                            )
-                        }
-                    },
-                )
-                TabRow(selectedTabIndex = tab) {
-                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("专家") })
-                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("专家团") })
-                }
-            }
+            LargeFlexibleTopAppBar(
+                title = { Text("专家") },
+                navigationIcon = { BackButton() },
+                scrollBehavior = scrollBehavior,
+                colors = CustomColors.topBarColors,
+            )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    if (tab == 0) creatingExpert = true else creatingTeam = true
-                },
-            ) {
+            FloatingActionButton(onClick = { showAddSheet = true }) {
                 Icon(HugeIcons.Add01, contentDescription = "新建")
             }
         },
-    ) { padding ->
-        if (tab == 0) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(padding),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = CustomColors.topBarColors.containerColor,
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = innerPadding + PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "tabs") {
+                ConnectedChoiceButtons(
+                    options = listOf(0, 1),
+                    selected = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { option, selected ->
+                    ConnectedChoiceLabel(
+                        text = if (option == 0) "专家" else "专家团",
+                        selected = selected,
+                        icon = if (option == 0) HugeIcons.UserMultiple else HugeIcons.UserGroup,
+                    )
+                }
+            }
+
+            if (tab == 0) {
                 if (experts.isEmpty()) {
-                    item { HintText("还没有专家。创建后在对话里点工具栏的专家图标召唤，由主模型把子任务派发给它。") }
+                    item(key = "empty_experts") {
+                        EmptyHint("还没有专家。创建后在对话输入框工具栏点专家图标召唤，由主模型把子任务派发给它。")
+                    }
                 }
                 items(experts, key = { it.id }) { expert ->
-                    ExpertCard(
+                    ExpertRow(
                         expert = expert,
+                        modelName = expert.chatModelId?.let { settings.providers.findModelById(it)?.displayName },
                         onEdit = { editingExpert = expert },
                         onDelete = { deletingExpert = expert },
                     )
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(padding),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            } else {
                 if (teams.isEmpty()) {
-                    item { HintText("把常用专家编成团，召唤时一次加入全部成员，对话里只显示团名。") }
+                    item(key = "empty_teams") {
+                        EmptyHint("把常用专家编成团，召唤时一次加入全部成员，对话里只显示团名。")
+                    }
                 }
                 items(teams, key = { it.id }) { team ->
-                    TeamCard(
+                    TeamRow(
                         team = team,
                         memberCount = team.expertIds.count { id -> experts.any { it.id == id } },
                         onEdit = { editingTeam = team },
@@ -215,10 +205,65 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
         }
     }
 
+    if (showAddSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "新建",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+                CardGroup {
+                    item(
+                        onClick = {
+                            showAddSheet = false
+                            tab = 0
+                            creatingExpert = true
+                        },
+                        headlineContent = { Text("新建专家") },
+                        supportingContent = { Text("可被对话召唤的子代理") },
+                        leadingContent = { CardGroupIcon(HugeIcons.UserMultiple) },
+                    )
+                    item(
+                        onClick = {
+                            showAddSheet = false
+                            tab = 1
+                            creatingTeam = true
+                        },
+                        headlineContent = { Text("新建专家团") },
+                        supportingContent = { Text("一组专家的集合，召唤时一次加入") },
+                        leadingContent = { CardGroupIcon(HugeIcons.UserGroup) },
+                    )
+                    item(
+                        onClick = {
+                            showAddSheet = false
+                            vm.updateSettings { it.seedBuiltinExperts() }
+                        },
+                        headlineContent = { Text("恢复内置专家") },
+                        supportingContent = { Text("补回被删掉的内置专家和专家团") },
+                        leadingContent = { CardGroupIcon(HugeIcons.Refresh) },
+                    )
+                }
+            }
+        }
+    }
+
     if (creatingExpert || editingExpert != null) {
         ExpertEditorDialog(
             initial = editingExpert ?: Expert(icon = EXPERT_ICON_OPTIONS.first().key),
             availableSkills = skillNames,
+            providers = settings.providers,
             onDismiss = {
                 creatingExpert = false
                 editingExpert = null
@@ -265,12 +310,13 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
         )
     }
 
-    deletingExpert?.let { expert ->
-        ConfirmDialog(
-            title = "删除专家",
-            text = "确定删除「${expert.name.ifBlank { "未命名专家" }}」？专家团里的引用也会一并移除。",
-            onDismiss = { deletingExpert = null },
-            onConfirm = {
+    RikkaConfirmDialog(
+        show = deletingExpert != null,
+        title = "删除专家",
+        confirmText = "删除",
+        dismissText = "取消",
+        onConfirm = {
+            deletingExpert?.let { expert ->
                 vm.updateSettings { s ->
                     s.copy(
                         experts = s.experts.filterNot { it.id == expert.id },
@@ -279,147 +325,168 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
                         },
                     )
                 }
-                deletingExpert = null
-            },
-        )
-    }
-
-    deletingTeam?.let { team ->
-        ConfirmDialog(
-            title = "删除专家团",
-            text = "确定删除「${team.name.ifBlank { "未命名专家团" }}」？只会解散这个团，成员专家仍保留。",
-            onDismiss = { deletingTeam = null },
-            onConfirm = {
-                vm.updateSettings { s -> s.copy(expertTeams = s.expertTeams.filterNot { it.id == team.id }) }
-                deletingTeam = null
-            },
-        )
-    }
-}
-
-@Composable
-private fun ConfirmDialog(
-    title: String,
-    text: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(text) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("删除", color = MaterialTheme.colorScheme.error)
             }
+            deletingExpert = null
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        onDismiss = { deletingExpert = null },
+    ) {
+        Text("确定删除「${deletingExpert?.name?.ifBlank { "未命名专家" }.orEmpty()}」？专家团里的引用也会一并移除。")
+    }
+
+    RikkaConfirmDialog(
+        show = deletingTeam != null,
+        title = "删除专家团",
+        confirmText = "删除",
+        dismissText = "取消",
+        onConfirm = {
+            deletingTeam?.let { team ->
+                vm.updateSettings { s -> s.copy(expertTeams = s.expertTeams.filterNot { it.id == team.id }) }
+            }
+            deletingTeam = null
+        },
+        onDismiss = { deletingTeam = null },
+    ) {
+        Text("确定删除「${deletingTeam?.name?.ifBlank { "未命名专家团" }.orEmpty()}」？只会解散这个团，成员专家仍保留。")
+    }
 }
 
 @Composable
-private fun HintText(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
+private fun EmptyHint(text: String) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
 }
 
 @Composable
-private fun ExpertCard(
+private fun ExpertRow(
     expert: Expert,
+    modelName: String?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onEdit() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = MaterialTheme.shapes.large,
+    Surface(
+        onClick = onEdit,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
     ) {
-        ListItem(
-            leadingContent = {
-                ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(36.dp))
-            },
-            headlineContent = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(40.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = expert.name.ifBlank { "未命名专家" },
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            },
-            supportingContent = {
-                val label = buildString {
-                    if (expert.description.isNotBlank()) append(expert.description).append(" · ")
-                    append(if (expert.localTools == null) "继承工具" else "${expert.localTools.size} 个工具")
-                    append(" · ")
-                    append("${expert.enabledSkills.size} 个技能")
-                }
-                Text(text = label, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onEdit) {
-                        Icon(HugeIcons.Edit03, contentDescription = "编辑", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(HugeIcons.Delete01, contentDescription = "删除", modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-        )
+                Text(
+                    text = buildString {
+                        if (expert.description.isNotBlank()) append(expert.description).append(" · ")
+                        append(modelName ?: "跟随会话模型")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ItemActionMenu(
+                actions = listOf(
+                    ItemAction(
+                        text = "编辑",
+                        icon = HugeIcons.Edit03,
+                        onClick = onEdit,
+                    ),
+                    ItemAction(
+                        text = "删除",
+                        icon = HugeIcons.Delete01,
+                        destructive = true,
+                        onClick = onDelete,
+                    ),
+                ),
+            )
+        }
     }
 }
 
 @Composable
-private fun TeamCard(
+private fun TeamRow(
     team: ExpertTeam,
     memberCount: Int,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onEdit() },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = MaterialTheme.shapes.large,
+    Surface(
+        onClick = onEdit,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
     ) {
-        ListItem(
-            leadingContent = {
-                ExpertIconBadge(icon = team.icon, modifier = Modifier.size(36.dp))
-            },
-            headlineContent = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExpertIconBadge(icon = team.icon, modifier = Modifier.size(40.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = team.name.ifBlank { "未命名专家团" },
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            },
-            supportingContent = {
                 Text(
                     text = buildString {
                         if (team.description.isNotBlank()) append(team.description).append(" · ")
                         append("$memberCount 位专家")
                     },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onEdit) {
-                        Icon(HugeIcons.Edit03, contentDescription = "编辑", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(HugeIcons.Delete01, contentDescription = "删除", modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-        )
+            }
+            ItemActionMenu(
+                actions = listOf(
+                    ItemAction(
+                        text = "编辑",
+                        icon = HugeIcons.Edit03,
+                        onClick = onEdit,
+                    ),
+                    ItemAction(
+                        text = "删除",
+                        icon = HugeIcons.Delete01,
+                        destructive = true,
+                        onClick = onDelete,
+                    ),
+                ),
+            )
+        }
     }
 }
 
@@ -463,6 +530,7 @@ private fun IconPicker(
 private fun ExpertEditorDialog(
     initial: Expert,
     availableSkills: List<String>,
+    providers: List<ProviderSetting>,
     onDismiss: () -> Unit,
     onSave: (Expert) -> Unit,
 ) {
@@ -471,10 +539,16 @@ private fun ExpertEditorDialog(
     var description by remember { mutableStateOf(initial.description) }
     var systemPrompt by remember { mutableStateOf(initial.systemPrompt) }
     var maxSteps by remember { mutableStateOf(initial.maxSteps.toString()) }
+    var chatModelId by remember { mutableStateOf(initial.chatModelId) }
     // null = 继承会话助手
     var inheritTools by remember { mutableStateOf(initial.localTools == null) }
     var tools by remember { mutableStateOf(initial.localTools?.toSet() ?: EXPERT_TOOL_LABELS.map { it.first }.toSet()) }
     var skills by remember { mutableStateOf(initial.enabledSkills) }
+    val modelState = rememberModelListState(
+        modelId = chatModelId,
+        providers = providers,
+        type = ModelType.CHAT,
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -513,6 +587,13 @@ private fun ExpertEditorDialog(
                         .fillMaxWidth()
                         .heightIn(max = 200.dp),
                 )
+                Text("模型", style = MaterialTheme.typography.titleSmall)
+                ModelField(
+                    model = chatModelId?.let { providers.findModelById(it) },
+                    onClick = { modelState.open() },
+                    placeholder = "跟随会话模型",
+                    onClear = { chatModelId = null },
+                )
                 OutlinedTextField(
                     value = maxSteps,
                     onValueChange = { input -> maxSteps = input.filter { it.isDigit() }.take(2) },
@@ -530,13 +611,12 @@ private fun ExpertEditorDialog(
                 if (!inheritTools) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         EXPERT_TOOL_LABELS.forEach { (option, label) ->
-                            FilterChip(
+                            FilterChipItem(
                                 selected = option in tools,
+                                label = label,
                                 onClick = {
                                     tools = if (option in tools) tools - option else tools + option
                                 },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                shape = RoundedCornerShape(50),
                             )
                         }
                     }
@@ -544,23 +624,30 @@ private fun ExpertEditorDialog(
 
                 Text("技能（只对这位专家生效，不跟随会话）", style = MaterialTheme.typography.titleSmall)
                 if (availableSkills.isEmpty()) {
-                    HintText("还没有安装技能，可在「扩展 → 技能」里添加")
+                    Text(
+                        text = "还没有安装技能，可在「扩展 → 技能」里添加",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         availableSkills.forEach { skill ->
-                            FilterChip(
+                            FilterChipItem(
                                 selected = skill in skills,
+                                label = skill,
                                 onClick = {
                                     skills = if (skill in skills) skills - skill else skills + skill
                                 },
-                                label = { Text(skill, style = MaterialTheme.typography.labelSmall) },
-                                shape = RoundedCornerShape(50),
                             )
                         }
                     }
                 }
 
-                HintText("专家看不到对话历史，只会收到派发的任务说明；模型默认跟随当前会话。")
+                Text(
+                    text = "专家看不到对话历史，只会收到派发的任务说明。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         confirmButton = {
@@ -573,6 +660,7 @@ private fun ExpertEditorDialog(
                             name = name.trim(),
                             description = description.trim(),
                             systemPrompt = systemPrompt,
+                            chatModelId = chatModelId,
                             maxSteps = (maxSteps.toIntOrNull() ?: 24).coerceIn(1, 64),
                             localTools = if (inheritTools) null else tools.toList(),
                             enabledSkills = skills,
@@ -582,6 +670,25 @@ private fun ExpertEditorDialog(
             ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+
+    ModelListSheet(
+        state = modelState,
+        onSelect = { chatModelId = it.id },
+    )
+}
+
+@Composable
+private fun FilterChipItem(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+) {
+    androidx.compose.material3.FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+        shape = RoundedCornerShape(50),
     )
 }
 
@@ -651,36 +758,54 @@ private fun TeamEditorDialog(
                 )
                 Text("成员（召唤时一次加入勾选的专家）", style = MaterialTheme.typography.titleSmall)
                 if (experts.isEmpty()) {
-                    HintText("还没有专家可以加入")
+                    Text(
+                        text = "还没有专家可以加入",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
                     Column(
                         modifier = Modifier
                             .heightIn(max = 220.dp)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        LazyColumn {
-                            items(experts, key = { it.id }) { expert ->
+                        experts.forEach { expert ->
+                            val selected = expert.id in members
+                            Surface(
+                                onClick = {
+                                    members = if (selected) members - expert.id else members + expert.id
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            members = if (expert.id in members) members - expert.id else members + expert.id
-                                        },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Checkbox(
-                                        checked = expert.id in members,
-                                        onCheckedChange = { checked ->
-                                            members = if (checked) members + expert.id else members - expert.id
-                                        },
-                                    )
-                                    ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(24.dp))
+                                    ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(28.dp))
                                     Text(
                                         text = expert.name.ifBlank { "未命名专家" },
+                                        style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(start = 8.dp),
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = HugeIcons.CheckmarkCircle02,
+                                            contentDescription = "已选中",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

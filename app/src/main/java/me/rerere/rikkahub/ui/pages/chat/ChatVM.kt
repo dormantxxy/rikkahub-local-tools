@@ -476,6 +476,13 @@ class ChatVM(
         }
     }
 
+    /** 在召唤面板里直接给专家换模型；null 表示跟随当前会话模型 */
+    fun updateExpertModel(expertId: Uuid, modelId: Uuid?) {
+        updateSettings { s ->
+            s.copy(experts = s.experts.map { if (it.id == expertId) it.copy(chatModelId = modelId) else it })
+        }
+    }
+
     fun updateWorkspaceCwd(workspaceCwd: String?) {
         viewModelScope.launch {
             chatService.updateWorkspaceCwd(_conversationId, workspaceCwd)

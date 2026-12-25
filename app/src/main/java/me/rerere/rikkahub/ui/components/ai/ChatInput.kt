@@ -150,6 +150,7 @@ fun ChatInput(
     summonedExpertIds: List<Uuid> = emptyList(),
     summonedTeamIds: List<Uuid> = emptyList(),
     onUpdateExperts: (List<Uuid>, List<Uuid>) -> Unit = { _, _ -> },
+    onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
@@ -433,6 +434,7 @@ fun ChatInput(
         ExpertPickerSheet(
             experts = experts,
             teams = expertTeams,
+            providers = settings.providers,
             selectedIds = summonedExpertIds,
             selectedTeamIds = summonedTeamIds,
             onDismiss = { showExpertPicker = false },
@@ -440,6 +442,7 @@ fun ChatInput(
                 showExpertPicker = false
                 onUpdateExperts(ids, teamIds)
             },
+            onUpdateExpertModel = onUpdateExpertModel,
         )
     }
 }
