@@ -182,6 +182,7 @@ class SettingsStore internal constructor(
         val EXPERTS = stringPreferencesKey("experts")
         val EXPERT_TEAMS = stringPreferencesKey("expert_teams")
         val EXPERTS_SEEDED = booleanPreferencesKey("experts_seeded")
+        val EXPERT_AUTO_DISPATCH = booleanPreferencesKey("expert_auto_dispatch")
 
         // 备份提醒
         val BACKUP_REMINDER_CONFIG = stringPreferencesKey("backup_reminder_config")

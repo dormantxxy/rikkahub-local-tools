@@ -174,6 +174,42 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             }
 
             if (tab == 0) {
+                item(key = "auto_dispatch") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = CustomColors.listItemColors.containerColor,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    vm.updateSettings { it.copy(expertAutoDispatch = !it.expertAutoDispatch) }
+                                }
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("自动派发", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (settings.expertAutoDispatch) {
+                                        "编排者可以自行把任务派给合适的专家"
+                                    } else {
+                                        "只有消息里 @ 专家时才派发"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.expertAutoDispatch,
+                                onCheckedChange = { checked ->
+                                    vm.updateSettings { it.copy(expertAutoDispatch = checked) }
+                                },
+                            )
+                        }
+                    }
+                }
                 if (experts.isEmpty()) {
                     item(key = "empty_experts") {
                         EmptyHint("还没有专家。创建后在对话输入框工具栏点专家图标召唤，由主模型把子任务派发给它。")
