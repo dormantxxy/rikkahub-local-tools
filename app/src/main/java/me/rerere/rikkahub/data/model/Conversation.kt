@@ -30,8 +30,9 @@ data class Conversation(
     val customSystemPrompt: String? = null,
     val modeInjectionIds: Set<Uuid> = emptySet(),
     val lorebookIds: Set<Uuid> = emptySet(),
-    // 当前对话已召唤的专家（可被编排者派发子任务）
+    // 当前对话已召唤的专家与专家团（团队展开成成员参与派发，显示时仍然只显示团名）
     val expertIds: List<Uuid> = emptyList(),
+    val expertTeamIds: List<Uuid> = emptyList(),
     // 会话开始后固定的配置，null 表示尚未开始、跟随助手
     val config: ConversationConfig? = null,
     // Absolute path inside the workspace rootfs

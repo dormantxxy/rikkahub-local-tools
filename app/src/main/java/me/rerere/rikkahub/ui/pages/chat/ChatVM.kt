@@ -469,10 +469,10 @@ class ChatVM(
         }
     }
 
-    /** 召唤 / 移除当前对话的专家，之后这一轮的请求会带上专家清单与 send_message 工具 */
-    fun updateConversationExperts(expertIds: List<Uuid>) {
+    /** 召唤 / 移除当前对话的专家与专家团，之后这一轮的请求会带上专家清单与 send_message 工具 */
+    fun updateConversationExperts(expertIds: List<Uuid>, expertTeamIds: List<Uuid>) {
         viewModelScope.launch {
-            chatService.updateConversationExperts(_conversationId, expertIds)
+            chatService.updateConversationExperts(_conversationId, expertIds, expertTeamIds)
         }
     }
 

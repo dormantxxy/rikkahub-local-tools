@@ -148,7 +148,8 @@ fun ChatInput(
     experts: List<me.rerere.rikkahub.data.model.Expert> = emptyList(),
     expertTeams: List<me.rerere.rikkahub.data.model.ExpertTeam> = emptyList(),
     summonedExpertIds: List<Uuid> = emptyList(),
-    onUpdateExperts: (List<Uuid>) -> Unit = {},
+    summonedTeamIds: List<Uuid> = emptyList(),
+    onUpdateExperts: (List<Uuid>, List<Uuid>) -> Unit = { _, _ -> },
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
     onStopVoiceMode: () -> Unit = {},
@@ -199,6 +200,9 @@ fun ChatInput(
     var showExpertPicker by remember { mutableStateOf(false) }
     val summonedExperts = remember(experts, summonedExpertIds) {
         summonedExpertIds.mapNotNull { id -> experts.firstOrNull { it.id == id } }
+    }
+    val summonedTeams = remember(expertTeams, summonedTeamIds) {
+        summonedTeamIds.mapNotNull { id -> expertTeams.firstOrNull { it.id == id } }
     }
     val hapticFeedback = LocalHapticFeedback.current
     val soundEffectPlayer: SoundEffectPlayer = koinInject()
@@ -260,12 +264,14 @@ fun ChatInput(
                 hazeState = hazeState,
                 displaySetting = settings.displaySetting,
             )
-            // 有专家可选时常驻一行：左边「召唤专家」，右边已召唤的 chip
-            if (experts.isNotEmpty()) {
+            // 已召唤的专家 / 专家团：彩色 chip 一行，点 chip 打开面板增减，点 × 移除
+            if (summonedExperts.isNotEmpty() || summonedTeams.isNotEmpty()) {
                 ExpertChipsRow(
-                    summoned = summonedExperts,
+                    summonedExperts = summonedExperts,
+                    summonedTeams = summonedTeams,
                     onOpenPicker = { showExpertPicker = true },
-                    onRemove = { id -> onUpdateExperts(summonedExpertIds - id) },
+                    onRemoveExpert = { id -> onUpdateExperts(summonedExpertIds - id, summonedTeamIds) },
+                    onRemoveTeam = { id -> onUpdateExperts(summonedExpertIds, summonedTeamIds - id) },
                 )
             }
             Surface(
@@ -336,7 +342,7 @@ fun ChatInput(
 
                                 // 召唤专家
                                 ExpertSummonButton(
-                                    count = summonedExperts.size,
+                                    count = summonedExperts.size + summonedTeams.size,
                                     onClick = { showExpertPicker = true },
                                 )
 
@@ -428,10 +434,11 @@ fun ChatInput(
             experts = experts,
             teams = expertTeams,
             selectedIds = summonedExpertIds,
+            selectedTeamIds = summonedTeamIds,
             onDismiss = { showExpertPicker = false },
-            onConfirm = { ids ->
+            onConfirm = { ids, teamIds ->
                 showExpertPicker = false
-                onUpdateExperts(ids)
+                onUpdateExperts(ids, teamIds)
             },
         )
     }

@@ -149,7 +149,12 @@ class ChatRequestFactory(
             ),
         )
         // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
-        val experts = settings.experts.filter { it.id in conversation.expertIds }
+        // 专家团展开成成员：显示时只显示团名，派发时团内每位专家都可用
+        val teamExpertIds = settings.expertTeams
+            .filter { it.id in conversation.expertTeamIds }
+            .flatMap { it.expertIds }
+            .toSet()
+        val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
             runExpert(base, expert, task)
@@ -188,7 +193,7 @@ class ChatRequestFactory(
             chatModelId = expertModel.id,
             temperature = expert.temperature ?: context.assistant.temperature,
             localTools = expert.localTools ?: context.assistant.localTools,
-            enabledSkills = expert.enabledSkills ?: context.assistant.enabledSkills,
+            enabledSkills = expert.enabledSkills,
             enableMemory = false,
             enableRecentChatsReference = false,
         )

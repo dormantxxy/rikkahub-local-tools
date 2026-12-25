@@ -466,6 +466,7 @@ private fun ChatPageContent(
                     experts = setting.experts,
                     expertTeams = setting.expertTeams,
                     summonedExpertIds = conversation.expertIds,
+                    summonedTeamIds = conversation.expertTeamIds,
                     onUpdateExperts = vm::updateConversationExperts,
                     onMoreClick = {
                         showFilesSheet = true

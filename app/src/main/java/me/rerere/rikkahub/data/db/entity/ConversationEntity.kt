@@ -30,6 +30,8 @@ data class ConversationEntity(
     val lorebookIds: String = "[]",
     @ColumnInfo("expert_ids", defaultValue = "[]")
     val expertIds: String = "[]",
+    @ColumnInfo("expert_team_ids", defaultValue = "[]")
+    val expertTeamIds: String = "[]",
     @ColumnInfo("workspace_cwd", defaultValue = "")
     val workspaceCwd: String = "",
     @ColumnInfo("folder_id", defaultValue = "")

@@ -16,7 +16,8 @@ import kotlin.uuid.Uuid
 data class Expert(
     val id: Uuid = Uuid.random(),
     val name: String = "",
-    val avatar: Avatar = Avatar.Dummy,
+    /** hugeicons 图标 key，见 ExpertIconOption；空则用默认图标 */
+    val icon: String = "",
     /** 一句话说明专长，编排者据此决定把任务派给谁 */
     val description: String = "",
     val systemPrompt: String = "",
@@ -25,8 +26,8 @@ data class Expert(
     val temperature: Float? = null,
     /** null 表示继承会话助手的工具 */
     val localTools: List<LocalToolOption>? = null,
-    /** null 表示继承会话助手的技能 */
-    val enabledSkills: Set<String>? = null,
+    /** 专家自己的技能集合；不配置就是没有技能，不继承会话助手的 */
+    val enabledSkills: Set<String> = emptySet(),
     val maxSteps: Int = 24,
 )
 
@@ -37,6 +38,7 @@ data class Expert(
 data class ExpertTeam(
     val id: Uuid = Uuid.random(),
     val name: String = "",
+    val icon: String = "",
     val description: String = "",
     val expertIds: List<Uuid> = emptyList(),
 )
