@@ -26,8 +26,12 @@ data class Expert(
     val temperature: Float? = null,
     /** null 表示继承会话助手的工具 */
     val localTools: List<LocalToolOption>? = null,
-    /** 专家自己的技能集合；不配置就是没有技能，不继承会话助手的 */
-    val enabledSkills: Set<String> = emptySet(),
+    /**
+     * 专家自己的技能集合；不配置就是没有技能，不继承会话助手的。
+     *
+     * 可空是为了兼容早期版本写入的 `"enabledSkills": null`，null 按空集合处理。
+     */
+    val enabledSkills: Set<String>? = null,
     val maxSteps: Int = 24,
 )
 

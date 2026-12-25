@@ -260,3 +260,23 @@ fun Settings.seedBuiltinExperts(): Settings {
         expertsSeeded = true,
     )
 }
+
+/**
+ * 早期测试版内置专家没有图标字段（当时用 emoji 头像），升级后按 id 把图标补回来。
+ * 只动图标为空的条目，用户自己设过图标的不碰。
+ */
+fun Settings.fillBuiltinExpertIcons(): Settings {
+    val expertIconById = BuiltinExperts.experts.associate { it.id to it.icon }
+    val teamIconById = BuiltinExperts.teams.associate { it.id to it.icon }
+    val needExperts = experts.any { it.icon.isBlank() && expertIconById.containsKey(it.id) }
+    val needTeams = expertTeams.any { it.icon.isBlank() && teamIconById.containsKey(it.id) }
+    if (!needExperts && !needTeams) return this
+    return copy(
+        experts = experts.map { expert ->
+            if (expert.icon.isBlank()) expertIconById[expert.id]?.let { expert.copy(icon = it) } ?: expert else expert
+        },
+        expertTeams = expertTeams.map { team ->
+            if (team.icon.isBlank()) teamIconById[team.id]?.let { team.copy(icon = it) } ?: team else team
+        },
+    )
+}

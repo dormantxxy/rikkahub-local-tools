@@ -193,7 +193,7 @@ class ChatRequestFactory(
             chatModelId = expertModel.id,
             temperature = expert.temperature ?: context.assistant.temperature,
             localTools = expert.localTools ?: context.assistant.localTools,
-            enabledSkills = expert.enabledSkills,
+            enabledSkills = expert.enabledSkills.orEmpty(),
             enableMemory = false,
             enableRecentChatsReference = false,
         )

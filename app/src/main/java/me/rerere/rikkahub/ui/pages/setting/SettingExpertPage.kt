@@ -543,7 +543,7 @@ private fun ExpertEditorDialog(
     // null = 继承会话助手
     var inheritTools by remember { mutableStateOf(initial.localTools == null) }
     var tools by remember { mutableStateOf(initial.localTools?.toSet() ?: EXPERT_TOOL_LABELS.map { it.first }.toSet()) }
-    var skills by remember { mutableStateOf(initial.enabledSkills) }
+    var skills by remember { mutableStateOf(initial.enabledSkills.orEmpty()) }
     val modelState = rememberModelListState(
         modelId = chatModelId,
         providers = providers,

@@ -40,6 +40,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.fillBuiltinExpertIcons
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
@@ -233,7 +234,7 @@ class SettingsStore internal constructor(
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
             state.value = try {
-                preferencesFlow.first().toSettings().normalized()
+                preferencesFlow.first().toSettings().normalized().fillBuiltinExpertIcons()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
