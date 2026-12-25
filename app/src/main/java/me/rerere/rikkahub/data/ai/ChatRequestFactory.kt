@@ -67,6 +67,16 @@ private const val TAG = "ChatRequestFactory"
 private const val EXPERT_DISPATCH_TOOL_NAME = "send_message"
 
 /**
+ * 子代理里不能用的工具：
+ * - send_message：会递归派发
+ * - ask_user：子代理没有交互界面，问了也没人答，直接排除
+ */
+private val EXPERT_EXCLUDED_TOOLS = setOf(EXPERT_DISPATCH_TOOL_NAME, "ask_user")
+
+/** 单个专家的最长执行时间，超时就中止，避免一个子代理把整轮对话拖死 */
+private const val EXPERT_TIMEOUT_MS = 10 * 60 * 1000L
+
+/**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
  *
  * 正常对话和压缩用同一份上下文组装请求，系统提示词、工具定义、参数和 sessionId 都相同，
@@ -188,7 +198,7 @@ class ChatRequestFactory(
             model = expertModel,
             conversationId = context.conversationId,
             workspaceCwd = context.workspaceCwd,
-        ).filterNot { it.name == EXPERT_DISPATCH_TOOL_NAME }
+        ).filterNot { it.name in EXPERT_EXCLUDED_TOOLS }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(providerSetting),
@@ -225,15 +235,27 @@ class ChatRequestFactory(
         }
         var finishReason: AgentFinishReason? = null
         var result = ""
-        runAgent(request, hooks).collect { event ->
-            when (event) {
-                is AgentEvent.Finished -> {
-                    finishReason = event.reason
-                    result = event.message.toText()
-                }
+        val finishedInTime = try {
+            kotlinx.coroutines.withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
+                runAgent(request, hooks).collect { event ->
+                    when (event) {
+                        is AgentEvent.Finished -> {
+                            finishReason = event.reason
+                            result = event.message.toText()
+                        }
 
-                else -> Unit
-            }
+                        else -> Unit
+                    }
+                }
+            } != null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 用户点了停止，往上抛，让主对话也一起收尾
+            throw e
+        } catch (e: Throwable) {
+            return "专家执行出错：${e.message ?: e.javaClass.simpleName}"
+        }
+        if (!finishedInTime) {
+            return "[专家超过 ${EXPERT_TIMEOUT_MS / 60_000} 分钟未完成，已中止]"
         }
         val note = when (finishReason) {
             is AgentFinishReason.AwaitingApproval -> "\n\n[专家需要审批工具调用，子代理已中止]"
@@ -493,8 +515,15 @@ internal fun buildExpertDispatchPrompt(experts: List<Expert>, messages: List<UIM
         .lastOrNull { it.role == MessageRole.USER && !it.isSynthetic && !it.isContextCheckpoint }
         ?.toText()
         .orEmpty()
-    val mentioned = experts.filter { expert ->
-        expert.name.isNotBlank() && lastUserText.contains("@${expert.name}")
+    // 名字长的先匹配：「小明」和「小明明」同时存在时不要把小明明误判成小明
+    val mentioned = buildList {
+        var rest = lastUserText
+        experts.sortedByDescending { it.name.length }.forEach { expert ->
+            if (expert.name.isNotBlank() && rest.contains("@${expert.name}")) {
+                add(expert)
+                rest = rest.replace("@${expert.name}", "")
+            }
+        }
     }
     return buildString {
         appendLine("<available_experts>")

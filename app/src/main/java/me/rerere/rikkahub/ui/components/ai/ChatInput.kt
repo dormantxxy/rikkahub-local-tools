@@ -260,8 +260,8 @@ fun ChatInput(
                 hazeState = hazeState,
                 displaySetting = settings.displaySetting,
             )
-            // 已召唤的专家：点 chip 打开面板增减，点 × 移除
-            if (summonedExperts.isNotEmpty()) {
+            // 有专家可选时常驻一行：左边「召唤专家」，右边已召唤的 chip
+            if (experts.isNotEmpty()) {
                 ExpertChipsRow(
                     summoned = summonedExperts,
                     onOpenPicker = { showExpertPicker = true },

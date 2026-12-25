@@ -3,6 +3,9 @@ package me.rerere.rikkahub.ui.pages.setting
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -11,12 +14,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,11 +31,12 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,16 +46,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit03
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
-import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import org.koin.androidx.compose.koinViewModel
-import kotlin.uuid.Uuid
+import org.koin.compose.koinInject
+
+/** 工具选项的短标签，专家编辑页用来勾选允许的工具子集 */
+private val EXPERT_TOOL_LABELS: List<Pair<LocalToolOption, String>> = listOf(
+    LocalToolOption.Shell to "设备命令",
+    LocalToolOption.Cli to "工具链命令",
+    LocalToolOption.Toolchain to "扩展商店",
+    LocalToolOption.Files to "文件读写",
+    LocalToolOption.SearchCode to "搜索代码",
+    LocalToolOption.FileTree to "目录树",
+    LocalToolOption.WebFetch to "网页抓取",
+    LocalToolOption.PhoneUse to "手机操作",
+    LocalToolOption.UiAutomation to "UI 自动化",
+    LocalToolOption.Screenshot to "截屏",
+    LocalToolOption.Logcat to "日志",
+    LocalToolOption.AppManager to "应用管理",
+    LocalToolOption.Calendar to "日历",
+    LocalToolOption.Clipboard to "剪贴板",
+    LocalToolOption.Tts to "语音朗读",
+    LocalToolOption.TimeInfo to "时间",
+    LocalToolOption.ScreenTime to "使用时长",
+    LocalToolOption.ChartDisplay to "图表",
+    LocalToolOption.JavascriptEngine to "JS 计算",
+    LocalToolOption.AskUser to "反问用户",
+)
 
 /**
  * 专家管理：被对话召唤的子代理，以及由专家组成的专家团。
@@ -55,17 +91,27 @@ import kotlin.uuid.Uuid
 @Composable
 fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val skillManager: SkillManager = koinInject()
     val experts = settings.experts
     val teams = settings.expertTeams
+
+    var skillNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        // 技能要读磁盘，放到 IO 线程加载
+        skillNames = withContext(Dispatchers.IO) { skillManager.listSkills().map { it.name } }
+    }
 
     var menuOpen by remember { mutableStateOf(false) }
     var editingExpert by remember { mutableStateOf<Expert?>(null) }
     var creatingExpert by remember { mutableStateOf(false) }
     var editingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
     var creatingTeam by remember { mutableStateOf(false) }
+    var deletingExpert by remember { mutableStateOf<Expert?>(null) }
+    var deletingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
+
     Scaffold(
         topBar = {
-            androidx.compose.material3.TopAppBar(
+            TopAppBar(
                 title = { Text("专家") },
                 navigationIcon = { BackButton() },
                 actions = {
@@ -101,57 +147,33 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(padding),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+            contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item { SectionTitle("专家") }
             if (experts.isEmpty()) {
                 item {
-                    Text(
-                        text = "还没有专家。创建后可在对话里召唤，由编排者把子任务派发给它。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                    )
+                    HintText("还没有专家。创建后在对话里点「召唤专家」，由主模型把子任务派发给它。")
                 }
             }
             items(experts, key = { it.id }) { expert ->
                 ExpertCard(
                     expert = expert,
                     onEdit = { editingExpert = expert },
-                    onDelete = {
-                        vm.updateSettings { s ->
-                            s.copy(
-                                experts = s.experts.filterNot { it.id == expert.id },
-                                // 同时把专家团里的引用清掉，避免团里留下失效成员
-                                expertTeams = s.expertTeams.map { team ->
-                                    team.copy(expertIds = team.expertIds.filterNot { it == expert.id })
-                                },
-                            )
-                        }
-                    },
+                    onDelete = { deletingExpert = expert },
                 )
             }
 
             item { SectionTitle("专家团") }
             if (teams.isEmpty()) {
-                item {
-                    Text(
-                        text = "把常用专家编成团，召唤时一次加入全部成员。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                    )
-                }
+                item { HintText("把常用专家编成团，召唤时一次加入全部成员。") }
             }
             items(teams, key = { it.id }) { team ->
                 TeamCard(
                     team = team,
                     memberCount = team.expertIds.count { id -> experts.any { it.id == id } },
                     onEdit = { editingTeam = team },
-                    onDelete = {
-                        vm.updateSettings { s -> s.copy(expertTeams = s.expertTeams.filterNot { it.id == team.id }) }
-                    },
+                    onDelete = { deletingTeam = team },
                 )
             }
         }
@@ -160,6 +182,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     if (creatingExpert || editingExpert != null) {
         ExpertEditorDialog(
             initial = editingExpert ?: Expert(),
+            availableSkills = skillNames,
             onDismiss = {
                 creatingExpert = false
                 editingExpert = null
@@ -167,7 +190,13 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             onSave = { expert ->
                 vm.updateSettings { s ->
                     val exists = s.experts.any { it.id == expert.id }
-                    s.copy(experts = if (exists) s.experts.map { if (it.id == expert.id) expert else it } else s.experts + expert)
+                    s.copy(
+                        experts = if (exists) {
+                            s.experts.map { if (it.id == expert.id) expert else it }
+                        } else {
+                            s.experts + expert
+                        }
+                    )
                 }
                 creatingExpert = false
                 editingExpert = null
@@ -199,6 +228,57 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             },
         )
     }
+
+    deletingExpert?.let { expert ->
+        ConfirmDialog(
+            title = "删除专家",
+            text = "确定删除「${expert.name.ifBlank { "未命名专家" }}」？专家团里的引用也会一并移除。",
+            onDismiss = { deletingExpert = null },
+            onConfirm = {
+                vm.updateSettings { s ->
+                    s.copy(
+                        experts = s.experts.filterNot { it.id == expert.id },
+                        expertTeams = s.expertTeams.map { team ->
+                            team.copy(expertIds = team.expertIds.filterNot { it == expert.id })
+                        },
+                    )
+                }
+                deletingExpert = null
+            },
+        )
+    }
+
+    deletingTeam?.let { team ->
+        ConfirmDialog(
+            title = "删除专家团",
+            text = "确定删除「${team.name.ifBlank { "未命名专家团" }}」？只会解散这个团，成员专家仍保留。",
+            onDismiss = { deletingTeam = null },
+            onConfirm = {
+                vm.updateSettings { s -> s.copy(expertTeams = s.expertTeams.filterNot { it.id == team.id }) }
+                deletingTeam = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    text: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -208,6 +288,16 @@ private fun SectionTitle(text: String) {
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun HintText(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
     )
 }
 
@@ -239,14 +329,15 @@ private fun ExpertCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            supportingContent = if (expert.description.isBlank()) null else {
-                {
-                    Text(
-                        text = expert.description,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            supportingContent = {
+                val label = buildString {
+                    if (expert.description.isNotBlank()) append(expert.description)
+                    if (expert.description.isNotBlank()) append(" · ")
+                    append(if (expert.localTools == null) "继承工具" else "${expert.localTools.size} 个工具")
+                    append(" · ")
+                    append(if (expert.enabledSkills == null) "继承技能" else "${expert.enabledSkills.size} 个技能")
                 }
+                Text(text = label, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,9 +399,11 @@ private fun TeamCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExpertEditorDialog(
     initial: Expert,
+    availableSkills: List<String>,
     onDismiss: () -> Unit,
     onSave: (Expert) -> Unit,
 ) {
@@ -318,6 +411,11 @@ private fun ExpertEditorDialog(
     var description by remember { mutableStateOf(initial.description) }
     var systemPrompt by remember { mutableStateOf(initial.systemPrompt) }
     var maxSteps by remember { mutableStateOf(initial.maxSteps.toString()) }
+    // null = 继承会话助手
+    var inheritTools by remember { mutableStateOf(initial.localTools == null) }
+    var tools by remember { mutableStateOf(initial.localTools?.toSet() ?: EXPERT_TOOL_LABELS.map { it.first }.toSet()) }
+    var inheritSkills by remember { mutableStateOf(initial.enabledSkills == null) }
+    var skills by remember { mutableStateOf(initial.enabledSkills ?: emptySet()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -325,31 +423,33 @@ private fun ExpertEditorDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 520.dp)
-                    .imePadding(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .heightIn(max = 560.dp)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("名称") },
+                    label = { Text("名称（对话里 @ 它来强制派发）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text("一句话描述（编排者据此分派）") },
+                    label = { Text("一句话描述，编排者据此决定派给谁") },
+                    minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = systemPrompt,
                     onValueChange = { systemPrompt = it },
-                    label = { Text("系统提示词") },
-                    minLines = 5,
+                    label = { Text("系统提示词（专家自己的角色与要求）") },
+                    minLines = 4,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp),
+                        .heightIn(max = 200.dp),
                 )
                 OutlinedTextField(
                     value = maxSteps,
@@ -358,11 +458,54 @@ private fun ExpertEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = "模型、工具、技能默认继承当前会话；专家看不到对话历史，只会收到派发的任务说明。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                ToggleRow(
+                    title = "继承会话助手的工具",
+                    subtitle = if (inheritTools) "会话开了什么工具，专家就能用什么" else "只在下面勾选的工具里选",
+                    checked = inheritTools,
+                    onCheckedChange = { inheritTools = it },
                 )
+                if (!inheritTools) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EXPERT_TOOL_LABELS.forEach { (option, label) ->
+                            FilterChip(
+                                selected = option in tools,
+                                onClick = {
+                                    tools = if (option in tools) tools - option else tools + option
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                shape = RoundedCornerShape(50),
+                            )
+                        }
+                    }
+                }
+
+                ToggleRow(
+                    title = "继承会话助手的技能",
+                    subtitle = if (inheritSkills) "会话启用的技能，专家同样可用" else "只在下面勾选的技能里选",
+                    checked = inheritSkills,
+                    onCheckedChange = { inheritSkills = it },
+                )
+                if (!inheritSkills) {
+                    if (availableSkills.isEmpty()) {
+                        HintText("还没有安装技能，可在「扩展 → 技能」里添加")
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            availableSkills.forEach { skill ->
+                                FilterChip(
+                                    selected = skill in skills,
+                                    onClick = {
+                                        skills = if (skill in skills) skills - skill else skills + skill
+                                    },
+                                    label = { Text(skill, style = MaterialTheme.typography.labelSmall) },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HintText("专家看不到对话历史，只会收到派发的任务说明；模型默认跟随当前会话。")
             }
         },
         confirmButton = {
@@ -375,6 +518,8 @@ private fun ExpertEditorDialog(
                             description = description.trim(),
                             systemPrompt = systemPrompt,
                             maxSteps = (maxSteps.toIntOrNull() ?: 24).coerceIn(1, 64),
+                            localTools = if (inheritTools) null else tools.toList(),
+                            enabledSkills = if (inheritSkills) null else skills,
                         )
                     )
                 },
@@ -382,6 +527,31 @@ private fun ExpertEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
 }
 
 @Composable
@@ -418,13 +588,9 @@ private fun TeamEditorDialog(
                     label = { Text("描述") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("成员", style = MaterialTheme.typography.titleSmall)
+                Text("成员（召唤时一次加入勾选的专家）", style = MaterialTheme.typography.titleSmall)
                 if (experts.isEmpty()) {
-                    Text(
-                        text = "还没有专家可以加入",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    HintText("还没有专家可以加入")
                 } else {
                     Column(
                         modifier = Modifier
@@ -476,6 +642,3 @@ private fun TeamEditorDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
-
-private val Uuid.short: String
-    get() = toString().take(6)

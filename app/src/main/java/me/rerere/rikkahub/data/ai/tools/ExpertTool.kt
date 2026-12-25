@@ -11,7 +11,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Expert
 
 /** 派发给专家的结果正文上限，超出部分截断：主对话只需要结论，不需要专家的整段过程 */
-private const val MAX_EXPERT_RESULT_CHARS = 20_000
+private const val MAX_EXPERT_RESULT_CHARS = 12_000
 
 /**
  * 编排者把子任务派发给专家用的工具。
@@ -27,7 +27,7 @@ fun buildExpertDispatchTool(
     description = """
         把子任务派发给指定专家，等待它在独立上下文中完成后返回结果。
         专家看不到当前对话的历史，因此 message 要写成完整、自包含的任务说明。
-        expert_id 必须是「可用专家」列表里列出的 id。
+        expert_id 必须是「可用专家」列表里列出的 id（写名字也可以）。
     """.trimIndent(),
     parameters = {
         InputSchema.Obj(
@@ -49,12 +49,14 @@ fun buildExpertDispatchTool(
         val expertId = obj["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
         val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val expert = experts.firstOrNull { it.id.toString() == expertId }
+            // 模型偶尔会把 name 当 id 传过来，按名字兜底匹配一次
+            ?: experts.firstOrNull { it.name.isNotBlank() && it.name.equals(expertId, ignoreCase = true) }
         when {
             expert == null -> listOf(
                 UIMessagePart.Text(
                     buildJsonObject {
                         put("error", "未知的 expert_id：$expertId")
-                        put("available_experts", experts.joinToString { it.id.toString() })
+                        put("available_experts", experts.joinToString { "${it.id}(${it.name})" })
                     }.toString()
                 )
             )

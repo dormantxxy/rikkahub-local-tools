@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.UserCircle
 import me.rerere.rikkahub.data.model.Expert
@@ -58,7 +60,7 @@ fun ExpertChipsRow(
     onOpenPicker: () -> Unit,
     onRemove: (Uuid) -> Unit,
     modifier: Modifier = Modifier,
-) {    if (summoned.isEmpty()) return
+) {
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
@@ -66,6 +68,20 @@ fun ExpertChipsRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(vertical = 2.dp),
     ) {
+        item(key = "add") {
+            AssistChip(
+                onClick = onOpenPicker,
+                shape = RoundedCornerShape(50),
+                leadingIcon = {
+                    Icon(
+                        imageVector = HugeIcons.Add01,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                },
+                label = { Text("召唤专家") },
+            )
+        }
         items(summoned, key = { it.id }) { expert ->
             FilterChip(
                 selected = false,
@@ -88,12 +104,12 @@ fun ExpertChipsRow(
                 trailingIcon = {
                     IconButton(
                         onClick = { onRemove(expert.id) },
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(24.dp),
                     ) {
                         Icon(
                             imageVector = HugeIcons.Cancel01,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
+                            contentDescription = "移除 ${expert.name}",
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 },
@@ -119,9 +135,11 @@ fun ExpertPickerSheet(
     onConfirm: (List<Uuid>) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) }
-    var checked by remember { mutableStateOf(selectedIds.toSet()) }
+    // 只保留仍然存在的专家 id，避免会话里残留已删除的专家
+    var checked by remember { mutableStateOf(selectedIds.toSet().filter { id -> experts.any { it.id == id } }.toSet()) }
 
     val filteredExperts = remember(experts, query) {
         if (query.isBlank()) experts else experts.filter {
@@ -160,7 +178,16 @@ fun ExpertPickerSheet(
             }
             if (tab == 0) {
                 if (filteredExperts.isEmpty()) {
-                    EmptyHint(text = "暂无可用专家，去设置里创建", modifier = Modifier.weight(1f))
+                    EmptyHint(
+                        text = if (experts.isEmpty()) "还没有专家，点这里去创建" else "没有匹配的专家",
+                        modifier = Modifier.weight(1f),
+                        onClick = if (experts.isEmpty()) {
+                            {
+                                onDismiss()
+                                navController.navigate(me.rerere.rikkahub.Screen.SettingExpert)
+                            }
+                        } else null,
+                    )
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(filteredExperts, key = { it.id }) { expert ->
@@ -176,7 +203,16 @@ fun ExpertPickerSheet(
                 }
             } else {
                 if (filteredTeams.isEmpty()) {
-                    EmptyHint(text = "暂无专家团，去设置里创建", modifier = Modifier.weight(1f))
+                    EmptyHint(
+                        text = if (teams.isEmpty()) "还没有专家团，点这里去创建" else "没有匹配的专家团",
+                        modifier = Modifier.weight(1f),
+                        onClick = if (teams.isEmpty()) {
+                            {
+                                onDismiss()
+                                navController.navigate(me.rerere.rikkahub.Screen.SettingExpert)
+                            }
+                        } else null,
+                    )
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(filteredTeams, key = { it.id }) { team ->
@@ -315,14 +351,20 @@ fun ExpertSummonButton(
 }
 
 @Composable
-private fun EmptyHint(text: String, modifier: Modifier = Modifier) {
+private fun EmptyHint(text: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(modifier = Modifier.height(24.dp))
-        Text(text = text, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(modifier = Modifier.height(24.dp))
     }
 }
