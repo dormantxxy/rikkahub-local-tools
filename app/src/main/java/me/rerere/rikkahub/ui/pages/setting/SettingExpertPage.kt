@@ -55,6 +55,7 @@ import me.rerere.hugeicons.stroke.Edit03
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
+import me.rerere.rikkahub.data.model.seedBuiltinExperts
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
@@ -131,6 +132,13 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
                             onClick = {
                                 menuOpen = false
                                 creatingTeam = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("恢复内置专家") },
+                            onClick = {
+                                menuOpen = false
+                                vm.updateSettings { it.seedBuiltinExperts() }
                             },
                         )
                     }

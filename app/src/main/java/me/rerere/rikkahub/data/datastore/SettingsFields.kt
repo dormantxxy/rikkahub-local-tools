@@ -173,6 +173,9 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         json(MODE_INJECTIONS, Settings::modeInjections) { copy(modeInjections = it) },
         json(LOREBOOKS, Settings::lorebooks) { copy(lorebooks = it) },
         json(QUICK_MESSAGES, Settings::quickMessages) { copy(quickMessages = it) },
+        json(EXPERTS, Settings::experts) { copy(experts = it) },
+        json(EXPERT_TEAMS, Settings::expertTeams) { copy(expertTeams = it) },
+        plain(EXPERTS_SEEDED, Settings::expertsSeeded) { copy(expertsSeeded = it) },
 
         // 备份提醒
         json(BACKUP_REMINDER_CONFIG, Settings::backupReminderConfig) { copy(backupReminderConfig = it) },

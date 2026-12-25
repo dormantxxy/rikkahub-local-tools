@@ -257,7 +257,9 @@ class ChatRequestFactory(
         if (!finishedInTime) {
             return "[专家超过 ${EXPERT_TIMEOUT_MS / 60_000} 分钟未完成，已中止]"
         }
-        val note = when (finishReason) {
+        // 复制到局部 val：finishReason 被 lambda 捕获，直接用没法智能转换
+        val reason = finishReason
+        val note = when (reason) {
             is AgentFinishReason.AwaitingApproval -> "\n\n[专家需要审批工具调用，子代理已中止]"
             AgentFinishReason.StepLimitReached -> "\n\n[已达到专家的步数上限，结果可能不完整]"
             else -> ""

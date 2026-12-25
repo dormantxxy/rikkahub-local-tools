@@ -40,6 +40,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.seedBuiltinExperts
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -177,6 +178,9 @@ class SettingsStore internal constructor(
         val MODE_INJECTIONS = stringPreferencesKey("mode_injections")
         val LOREBOOKS = stringPreferencesKey("lorebooks")
         val QUICK_MESSAGES = stringPreferencesKey("quick_messages")
+        val EXPERTS = stringPreferencesKey("experts")
+        val EXPERT_TEAMS = stringPreferencesKey("expert_teams")
+        val EXPERTS_SEEDED = booleanPreferencesKey("experts_seeded")
 
         // 备份提醒
         val BACKUP_REMINDER_CONFIG = stringPreferencesKey("backup_reminder_config")
@@ -237,6 +241,11 @@ class SettingsStore internal constructor(
                 Log.e(TAG, "Failed to load settings", e)
                 Runtime.getRuntime().halt(1)
                 throw e
+            }
+            // 第一次启动补上内置专家和专家团；用户删掉后不会再加回来
+            if (!state.value.expertsSeeded) {
+                runCatching { update { it.seedBuiltinExperts() } }
+                    .onFailure { Log.e(TAG, "Failed to seed builtin experts", it) }
             }
         }
     }

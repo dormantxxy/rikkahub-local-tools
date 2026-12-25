@@ -84,6 +84,8 @@ data class Settings(
     // 可被对话召唤的专家与专家团
     val experts: List<Expert> = emptyList(),
     val expertTeams: List<ExpertTeam> = emptyList(),
+    /** 内置专家是否已注入过；用户删掉内置专家后不会再自动加回来 */
+    val expertsSeeded: Boolean = false,
     val webServerEnabled: Boolean = false,
     val webServerPort: Int = 8080,
     val webServerJwtEnabled: Boolean = false,
