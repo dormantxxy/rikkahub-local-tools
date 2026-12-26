@@ -301,7 +301,7 @@ fun Settings.fillBuiltinExpertIcons(): Settings {
     val teamIconById = BuiltinExperts.teams.associate { it.id to it.icon }
     val needExperts = experts.any {
         (it.icon.isBlank() && expertIconById.containsKey(it.id)) ||
-            (it.enabledSkills.isNullOrEmpty() && !expertSkillById[it.id].isNullOrEmpty())
+            (it.enabledSkills == null && !expertSkillById[it.id].isNullOrEmpty())
     }
     val needTeams = expertTeams.any { it.icon.isBlank() && teamIconById.containsKey(it.id) }
     if (!needExperts && !needTeams) return this
@@ -311,7 +311,7 @@ fun Settings.fillBuiltinExpertIcons(): Settings {
             if (next.icon.isBlank()) {
                 expertIconById[next.id]?.let { next = next.copy(icon = it) }
             }
-            if (next.enabledSkills.isNullOrEmpty()) {
+            if (next.enabledSkills == null) {
                 expertSkillById[next.id]?.let { next = next.copy(enabledSkills = it) }
             }
             next
