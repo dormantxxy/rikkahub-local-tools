@@ -211,7 +211,8 @@ class ChatRequestFactory(
 
     /** 专家的模型、提示词、工具子集、技能和深度思考套到会话助手上，子代理与单专家直接聊共用 */
     private fun Assistant.asExpertAssistant(expert: Expert, expertModel: Model): Assistant = copy(
-        id = expert.id,
+        // 不换 id：模板（TemplateTransformer 按 assistant.id 找 messageTemplate）、用量归属等
+        // 都按会话助手来，专家只是换掉配置；换成专家 id 会查不到助手模板导致崩溃
         name = expert.name.ifBlank { name },
         systemPrompt = expert.resolvedSystemPrompt(),
         chatModelId = expertModel.id,

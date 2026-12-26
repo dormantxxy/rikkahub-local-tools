@@ -22,6 +22,10 @@ class TemplateTransformer(
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
+        // 临时助手（如单专家直接聊）不在助手列表里，没有自己的消息模板，消息原样发出，
+        // 不能让加载器返回 null Reader（Pebble 会 NPE 在 Reader.close）
+        val assistantExists = settingsStore.settingsFlow.value.assistants.any { it.id == ctx.assistant.id }
+        if (!assistantExists) return messages
         val template = engine.getTemplate(ctx.assistant.id.toString())
         val timeZone = TimeZone.currentSystemDefault()
         return messages.map { message ->
