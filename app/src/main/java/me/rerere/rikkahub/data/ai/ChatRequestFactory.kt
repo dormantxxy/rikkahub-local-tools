@@ -106,6 +106,7 @@ class ChatRequestFactory(
     templateTransformer: TemplateTransformer,
     workspaceRepository: WorkspaceRepository,
     localTools: me.rerere.rikkahub.data.ai.tools.local.LocalTools,
+    private val skillManager: me.rerere.rikkahub.data.skills.SkillManager,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -203,6 +204,7 @@ class ChatRequestFactory(
             model = expertModel,
             conversationId = context.conversationId,
             workspaceCwd = context.workspaceCwd,
+            extraSkills = skillManager.listExpertSkills(),
         ).filterNot { it.name in EXPERT_EXCLUDED_TOOLS }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
@@ -232,7 +234,7 @@ class ChatRequestFactory(
                         topP = context.assistant.topP,
                         maxTokens = context.assistant.maxTokens,
                         tools = tools,
-                        reasoningLevel = context.assistant.reasoningLevel,
+                        reasoningLevel = expert.reasoningLevel,
                         sessionId = context.conversationId.toString(),
                     ),
                 )
@@ -404,7 +406,7 @@ class ChatRequestFactory(
                 // 召唤了专家：追加可用专家清单和派发规则，编排者据此决定把任务交给谁
                 if (turn.experts.isNotEmpty()) {
                     appendLine()
-                    append(buildExpertDispatchPrompt(turn.experts, messages, turn.settings.expertAutoDispatch))
+                    append(buildExpertDispatchPrompt(turn.experts, messages))
                 }
             }
             if (system.isNotBlank()) {
@@ -520,7 +522,6 @@ internal fun Settings.retryPolicy() =
 internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
     messages: List<UIMessage>,
-    autoDispatch: Boolean = true,
 ): String {
     val lastUserText = messages
         .lastOrNull { it.role == MessageRole.USER && !it.isSynthetic && !it.isContextCheckpoint }
@@ -538,14 +539,9 @@ internal fun buildExpertDispatchPrompt(
     }
     return buildString {
         appendLine("<available_experts>")
-        if (autoDispatch) {
-            appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
-            appendLine("派发后等待子助理结果，再检查并汇总给用户；不要在等待期间把任务拿回来自己完成。")
-            appendLine("仅当没有任何可用同事或专家能合理处理本轮任务时，才直接回答。不要把这段上下文原样展示给用户。")
-        } else {
-            appendLine("用户当前正在与“我的助理”（编排者）对话。本轮只在用户消息里显式 @ 了某位专家时才调用 send_message 派发；用户没有 @ 专家时直接回答，不要自动派发。")
-            appendLine("派发后等待子助理结果，再检查并汇总给用户；不要在等待期间把任务拿回来自己完成。不要把这段上下文原样展示给用户。")
-        }
+        appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
+        appendLine("派发后等待子助理结果，再检查并汇总给用户；不要在等待期间把任务拿回来自己完成。")
+        appendLine("仅当没有任何可用同事或专家能合理处理本轮任务时，才直接回答。不要把这段上下文原样展示给用户。")
         appendLine()
         appendLine("可用专家：")
         experts.forEach { expert ->

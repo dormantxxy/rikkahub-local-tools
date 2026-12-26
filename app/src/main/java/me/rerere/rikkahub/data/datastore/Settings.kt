@@ -86,8 +86,6 @@ data class Settings(
     val expertTeams: List<ExpertTeam> = emptyList(),
     /** 内置专家是否已注入过；用户删掉内置专家后不会再自动加回来 */
     val expertsSeeded: Boolean = false,
-    /** 召唤专家后，编排者是否可以自己决定把任务派给谁；关闭后只有用户 @ 了专家才派发 */
-    val expertAutoDispatch: Boolean = true,
     val webServerEnabled: Boolean = false,
     val webServerPort: Int = 8080,
     val webServerJwtEnabled: Boolean = false,

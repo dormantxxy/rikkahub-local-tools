@@ -14,6 +14,35 @@ object BuiltinExperts {
     private fun id(prefix: Char, index: Int): Uuid =
         Uuid.parse("${prefix}0000000-0000-4000-8000-${index.toString().padStart(12, '0')}")
 
+    /** 内置专家 → 对应的专家专用技能（assets/expert_skills/<name>） */
+    private val EXPERT_SKILLS: Map<Int, String> = mapOf(
+        1 to "code-review",
+        2 to "debugging",
+        3 to "refactoring",
+        4 to "android-reverse-engineering",
+        5 to "software-testing",
+        6 to "performance-tuning",
+        7 to "web-scraping",
+        8 to "data-analysis",
+        9 to "data-visualization",
+        10 to "product-management",
+        11 to "ui-ux-design",
+        12 to "copywriting",
+        13 to "translation",
+        14 to "growth-operations",
+        15 to "legal-review",
+        16 to "financial-analysis",
+        17 to "learning-coach",
+        18 to "paper-reading",
+        19 to "resume-writing",
+        20 to "interview-coaching",
+        21 to "presentation-outline",
+        22 to "spreadsheet-expert",
+        23 to "security-audit",
+        24 to "meeting-notes",
+        25 to "device-automation",
+    )
+
     private fun expert(
         index: Int,
         icon: String,
@@ -28,6 +57,7 @@ object BuiltinExperts {
         description = description,
         systemPrompt = prompt,
         maxSteps = maxSteps,
+        enabledSkills = EXPERT_SKILLS[index]?.let { setOf(it) },
     )
 
     private fun team(
@@ -262,18 +292,29 @@ fun Settings.seedBuiltinExperts(): Settings {
 }
 
 /**
- * 早期测试版内置专家没有图标字段（当时用 emoji 头像），升级后按 id 把图标补回来。
- * 只动图标为空的条目，用户自己设过图标的不碰。
+ * 早期测试版内置专家没有图标字段（当时用 emoji 头像）也没有专家技能，升级后按 id 补回来。
+ * 只动没设置过的条目，用户自己改过的图标和技能不碰。
  */
 fun Settings.fillBuiltinExpertIcons(): Settings {
     val expertIconById = BuiltinExperts.experts.associate { it.id to it.icon }
+    val expertSkillById = BuiltinExperts.experts.associate { it.id to it.enabledSkills }
     val teamIconById = BuiltinExperts.teams.associate { it.id to it.icon }
-    val needExperts = experts.any { it.icon.isBlank() && expertIconById.containsKey(it.id) }
+    val needExperts = experts.any {
+        (it.icon.isBlank() && expertIconById.containsKey(it.id)) ||
+            (it.enabledSkills.isNullOrEmpty() && !expertSkillById[it.id].isNullOrEmpty())
+    }
     val needTeams = expertTeams.any { it.icon.isBlank() && teamIconById.containsKey(it.id) }
     if (!needExperts && !needTeams) return this
     return copy(
         experts = experts.map { expert ->
-            if (expert.icon.isBlank()) expertIconById[expert.id]?.let { expert.copy(icon = it) } ?: expert else expert
+            var next = expert
+            if (next.icon.isBlank()) {
+                expertIconById[next.id]?.let { next = next.copy(icon = it) }
+            }
+            if (next.enabledSkills.isNullOrEmpty()) {
+                expertSkillById[next.id]?.let { next = next.copy(enabledSkills = it) }
+            }
+            next
         },
         expertTeams = expertTeams.map { team ->
             if (team.icon.isBlank()) teamIconById[team.id]?.let { team.copy(icon = it) } ?: team else team

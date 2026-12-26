@@ -33,6 +33,35 @@ class SkillManager(
         return dir
     }
 
+    /** 专家专用技能目录（内置专家技能解压到这里，和主会话的技能目录分开） */
+    fun getExpertSkillsDir(): File {
+        val dir = context.filesDir.resolve(FileFolders.EXPERT_SKILLS)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    @Volatile
+    private var expertSkillsExtracted = false
+
+    fun ensureExpertSkillsExtracted() {
+        if (expertSkillsExtracted) return
+        synchronized(builtinLock) {
+            if (expertSkillsExtracted) return
+            runCatching {
+                BuiltinExpertSkills.extractIfNeeded(context, getExpertSkillsDir())
+            }.onFailure {
+                Log.w(TAG, "ensureExpertSkillsExtracted: Failed to extract expert skills", it)
+            }
+            expertSkillsExtracted = true
+        }
+    }
+
+    /** 只给专家用的技能：内置专家技能目录里的全部技能 */
+    fun listExpertSkills(): List<SkillMetadata> {
+        ensureExpertSkillsExtracted()
+        return listSkillsIn(getExpertSkillsDir(), builtin = true)
+    }
+
     /**
      * 确保内置技能已从 assets 解压到 [getBuiltinSkillsDir]，每个进程只检查一次。
      */

@@ -852,6 +852,7 @@ sealed interface Screen : NavKey {
     data object SettingMcp : Screen
 
     /** 专家 / 专家团管理 */
+    @Serializable
     data object SettingExpert : Screen
 
     @Serializable

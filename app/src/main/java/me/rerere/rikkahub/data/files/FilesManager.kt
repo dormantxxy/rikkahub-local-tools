@@ -518,6 +518,8 @@ object FileFolders {
     const val UPLOAD = "upload"
     const val SKILLS = "skills"
     const val BUILTIN_SKILLS = "builtin_skills"
+    /** 只给专家和专家团用的技能目录（与主会话技能分开） */
+    const val EXPERT_SKILLS = "expert_skills"
     const val FONTS = "fonts"
     const val TOOL_OUTPUTS = "tool_outputs"
     const val MEDIA_CREATION = "media_creation"

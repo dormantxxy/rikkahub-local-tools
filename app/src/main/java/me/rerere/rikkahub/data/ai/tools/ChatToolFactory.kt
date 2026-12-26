@@ -71,6 +71,8 @@ class ChatToolFactory(
         model: Model,
         conversationId: Uuid,
         workspaceCwd: String? = null,
+        // 额外可用的技能（专家专用技能目录里的），只给专家子代理用
+        extraSkills: List<me.rerere.rikkahub.data.skills.SkillMetadata> = emptyList(),
     ): List<Tool> {
         val boundWorkspace = assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }
         // 工具链工作区、以及未绑定工作区的默认环境：设备级工具（run_shell/run_cli/工具链增强等）就是它的工作方式，不过滤
@@ -126,7 +128,7 @@ class ChatToolFactory(
                 addAll(
                     createSkillTools(
                         enabledSkills = assistant.enabledSkills,
-                        allSkills = skillManager.listSkills(),
+                        allSkills = skillManager.listSkills() + extraSkills,
                     )
                 )
             }

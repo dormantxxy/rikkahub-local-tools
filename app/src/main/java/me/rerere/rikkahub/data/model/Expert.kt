@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import kotlin.uuid.Uuid
 
@@ -24,6 +25,8 @@ data class Expert(
     /** null 表示跟随会话模型 */
     val chatModelId: Uuid? = null,
     val temperature: Float? = null,
+    /** 专家自己的深度思考级别 */
+    val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     /** null 表示继承会话助手的工具 */
     val localTools: List<LocalToolOption>? = null,
     /**

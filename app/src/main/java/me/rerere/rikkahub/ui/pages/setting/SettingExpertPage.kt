@@ -64,6 +64,7 @@ import me.rerere.hugeicons.stroke.UserGroup
 import me.rerere.hugeicons.stroke.UserMultiple
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
@@ -72,6 +73,7 @@ import me.rerere.rikkahub.ui.components.ai.EXPERT_ICON_OPTIONS
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
 import me.rerere.rikkahub.ui.components.ai.ModelField
 import me.rerere.rikkahub.ui.components.ai.ModelListSheet
+import me.rerere.rikkahub.ui.components.ai.ReasoningButton
 import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -110,6 +112,8 @@ private val EXPERT_TOOL_LABELS: List<Pair<LocalToolOption, String>> = listOf(
     LocalToolOption.AskUser to "反问用户",
 )
 
+private const val DEFAULT_ICON_KEY = "users"
+
 /**
  * 专家管理：专家和专家团用同一套胶囊切换按钮切换。
  */
@@ -122,10 +126,18 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     var skillNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var expertSkillNames by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) {
         // 技能要读磁盘，放到 IO 线程加载
-        skillNames = withContext(Dispatchers.IO) { skillManager.listSkills().map { it.name } }
+        val (sys, expert) = withContext(Dispatchers.IO) {
+            skillManager.listSkills().map { it.name } to skillManager.listExpertSkills().map { it.name }
+        }
+        skillNames = sys
+        expertSkillNames = expert
     }
+
+    val builtinExpertIds = remember { BuiltinExperts.experts.map { it.id }.toSet() }
+    val builtinTeamIds = remember { BuiltinExperts.teams.map { it.id }.toSet() }
 
     var tab by remember { mutableStateOf(0) }
     var showAddSheet by remember { mutableStateOf(false) }
@@ -174,42 +186,6 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             }
 
             if (tab == 0) {
-                item(key = "auto_dispatch") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = CustomColors.listItemColors.containerColor,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    vm.updateSettings { it.copy(expertAutoDispatch = !it.expertAutoDispatch) }
-                                }
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("自动派发", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    text = if (settings.expertAutoDispatch) {
-                                        "编排者可以自行把任务派给合适的专家"
-                                    } else {
-                                        "只有消息里 @ 专家时才派发"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = settings.expertAutoDispatch,
-                                onCheckedChange = { checked ->
-                                    vm.updateSettings { it.copy(expertAutoDispatch = checked) }
-                                },
-                            )
-                        }
-                    }
-                }
                 if (experts.isEmpty()) {
                     item(key = "empty_experts") {
                         EmptyHint("还没有专家。创建后在对话输入框工具栏点专家图标召唤，由主模型把子任务派发给它。")
@@ -297,8 +273,10 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
 
     if (creatingExpert || editingExpert != null) {
         ExpertEditorDialog(
-            initial = editingExpert ?: Expert(icon = EXPERT_ICON_OPTIONS.first().key),
+            initial = editingExpert ?: Expert(icon = DEFAULT_ICON_KEY),
+            canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
             availableSkills = skillNames,
+            expertSkills = expertSkillNames,
             providers = settings.providers,
             onDismiss = {
                 creatingExpert = false
@@ -323,7 +301,8 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
 
     if (creatingTeam || editingTeam != null) {
         TeamEditorDialog(
-            initial = editingTeam ?: ExpertTeam(icon = EXPERT_ICON_OPTIONS.first().key),
+            initial = editingTeam ?: ExpertTeam(icon = DEFAULT_ICON_KEY),
+            canEditIcon = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
             experts = experts,
             onDismiss = {
                 creatingTeam = false
@@ -526,56 +505,75 @@ private fun TeamRow(
     }
 }
 
+/** 点击头像弹出的图标选择框 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IconPicker(
+private fun IconPickerDialog(
     selected: String,
     onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        EXPERT_ICON_OPTIONS.forEach { option ->
-            val isSelected = option.key == selected
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        shape = CircleShape,
-                    )
-                    .then(
-                        if (isSelected) {
-                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clickable { onSelect(option.key) },
-                contentAlignment = Alignment.Center,
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择图标") },
+        text = {
+            FlowRow(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ExpertIconBadge(icon = option.key, modifier = Modifier.size(30.dp))
+                EXPERT_ICON_OPTIONS.forEach { option ->
+                    val isSelected = option.key == selected
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable {
+                                onSelect(option.key)
+                                onDismiss()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ExpertIconBadge(icon = option.key, modifier = Modifier.size(32.dp))
+                    }
+                }
             }
-        }
-    }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExpertEditorDialog(
     initial: Expert,
+    canEditIcon: Boolean,
     availableSkills: List<String>,
+    expertSkills: List<String>,
     providers: List<ProviderSetting>,
     onDismiss: () -> Unit,
     onSave: (Expert) -> Unit,
 ) {
-    var icon by remember { mutableStateOf(initial.icon.ifBlank { EXPERT_ICON_OPTIONS.first().key }) }
+    var icon by remember { mutableStateOf(initial.icon.ifBlank { DEFAULT_ICON_KEY }) }
+    var showIconPicker by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
     var systemPrompt by remember { mutableStateOf(initial.systemPrompt) }
     var maxSteps by remember { mutableStateOf(initial.maxSteps.toString()) }
     var chatModelId by remember { mutableStateOf(initial.chatModelId) }
+    var reasoningLevel by remember { mutableStateOf(initial.reasoningLevel) }
     // null = 继承会话助手
     var inheritTools by remember { mutableStateOf(initial.localTools == null) }
     var tools by remember { mutableStateOf(initial.localTools?.toSet() ?: EXPERT_TOOL_LABELS.map { it.first }.toSet()) }
@@ -597,8 +595,25 @@ private fun ExpertEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("图标", style = MaterialTheme.typography.titleSmall)
-                IconPicker(selected = icon, onSelect = { icon = it })
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ExpertIconBadge(
+                        icon = icon,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .then(if (canEditIcon) Modifier.clickable { showIconPicker = true } else Modifier),
+                    )
+                }
+                if (canEditIcon) {
+                    Text(
+                        text = "点击头像更换图标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 OutlinedTextField(
                     value = name,
@@ -630,6 +645,20 @@ private fun ExpertEditorDialog(
                     placeholder = "跟随会话模型",
                     onClear = { chatModelId = null },
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "深度思考",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ReasoningButton(
+                        reasoningLevel = reasoningLevel,
+                        onUpdateReasoningLevel = { reasoningLevel = it },
+                    )
+                }
                 OutlinedTextField(
                     value = maxSteps,
                     onValueChange = { input -> maxSteps = input.filter { it.isDigit() }.take(2) },
@@ -658,7 +687,28 @@ private fun ExpertEditorDialog(
                     }
                 }
 
-                Text("技能（只对这位专家生效，不跟随会话）", style = MaterialTheme.typography.titleSmall)
+                Text("专家技能（内置，只给专家用）", style = MaterialTheme.typography.titleSmall)
+                if (expertSkills.isEmpty()) {
+                    Text(
+                        text = "没有找到专家技能",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        expertSkills.forEach { skill ->
+                            FilterChipItem(
+                                selected = skill in skills,
+                                label = skill,
+                                onClick = {
+                                    skills = if (skill in skills) skills - skill else skills + skill
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text("系统技能（可选）", style = MaterialTheme.typography.titleSmall)
                 if (availableSkills.isEmpty()) {
                     Text(
                         text = "还没有安装技能，可在「扩展 → 技能」里添加",
@@ -697,6 +747,7 @@ private fun ExpertEditorDialog(
                             description = description.trim(),
                             systemPrompt = systemPrompt,
                             chatModelId = chatModelId,
+                            reasoningLevel = reasoningLevel,
                             maxSteps = (maxSteps.toIntOrNull() ?: 24).coerceIn(1, 64),
                             localTools = if (inheritTools) null else tools.toList(),
                             enabledSkills = skills,
@@ -707,6 +758,14 @@ private fun ExpertEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+
+    if (showIconPicker) {
+        IconPickerDialog(
+            selected = icon,
+            onSelect = { icon = it },
+            onDismiss = { showIconPicker = false },
+        )
+    }
 
     ModelListSheet(
         state = modelState,
@@ -757,11 +816,13 @@ private fun ToggleRow(
 @Composable
 private fun TeamEditorDialog(
     initial: ExpertTeam,
+    canEditIcon: Boolean,
     experts: List<Expert>,
     onDismiss: () -> Unit,
     onSave: (ExpertTeam) -> Unit,
 ) {
-    var icon by remember { mutableStateOf(initial.icon.ifBlank { EXPERT_ICON_OPTIONS.first().key }) }
+    var icon by remember { mutableStateOf(initial.icon.ifBlank { DEFAULT_ICON_KEY }) }
+    var showIconPicker by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
     var members by remember { mutableStateOf(initial.expertIds.toSet()) }
@@ -773,11 +834,29 @@ private fun TeamEditorDialog(
             Column(
                 modifier = Modifier
                     .heightIn(max = 520.dp)
-                    .imePadding(),
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("图标", style = MaterialTheme.typography.titleSmall)
-                IconPicker(selected = icon, onSelect = { icon = it })
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ExpertIconBadge(
+                        icon = icon,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .then(if (canEditIcon) Modifier.clickable { showIconPicker = true } else Modifier),
+                    )
+                }
+                if (canEditIcon) {
+                    Text(
+                        text = "点击头像更换图标",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 OutlinedTextField(
                     value = name,
@@ -800,48 +879,40 @@ private fun TeamEditorDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 220.dp)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        experts.forEach { expert ->
-                            val selected = expert.id in members
-                            Surface(
-                                onClick = {
-                                    members = if (selected) members - expert.id else members + expert.id
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
+                    experts.forEach { expert ->
+                        val selected = expert.id in members
+                        Surface(
+                            onClick = {
+                                members = if (selected) members - expert.id else members + expert.id
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(28.dp))
-                                    Text(
-                                        text = expert.name.ifBlank { "未命名专家" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                ExpertIconBadge(icon = expert.icon, modifier = Modifier.size(28.dp))
+                                Text(
+                                    text = expert.name.ifBlank { "未命名专家" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = HugeIcons.CheckmarkCircle02,
+                                        contentDescription = "已选中",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
                                     )
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = HugeIcons.CheckmarkCircle02,
-                                            contentDescription = "已选中",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -866,4 +937,12 @@ private fun TeamEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+
+    if (showIconPicker) {
+        IconPickerDialog(
+            selected = icon,
+            onSelect = { icon = it },
+            onDismiss = { showIconPicker = false },
+        )
+    }
 }

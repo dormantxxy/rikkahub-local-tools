@@ -139,6 +139,7 @@ val appModule = module {
             templateTransformer = get(),
             workspaceRepository = get(),
             localTools = get(),
+            skillManager = get(),
         )
     }
 
