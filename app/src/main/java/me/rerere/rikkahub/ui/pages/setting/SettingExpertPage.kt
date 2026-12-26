@@ -490,6 +490,7 @@ private fun TeamRow(
                     text = buildString {
                         if (team.description.isNotBlank()) append(team.description).append(" · ")
                         append("$memberCount 位专家")
+                        if (team.leadPrompt.isNotBlank()) append(" · 已设流程")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -816,6 +817,7 @@ private fun TeamEditorDialog(
     var showIconPicker by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
+    var leadPrompt by remember { mutableStateOf(initial.leadPrompt) }
     var members by remember { mutableStateOf(initial.expertIds.toSet()) }
 
     AlertDialog(
@@ -824,7 +826,7 @@ private fun TeamEditorDialog(
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 560.dp)
                     .imePadding()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -861,6 +863,18 @@ private fun TeamEditorDialog(
                     onValueChange = { description = it },
                     label = { Text("描述") },
                     modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = leadPrompt,
+                    onValueChange = { leadPrompt = it },
+                    label = { Text("主理人提示词 / 团队流程（可选）") },
+                    placeholder = {
+                        Text("例：先做工作流路由，再按 产品→设计→实现→测试 派发；每阶段检查产出，不合格退回重做")
+                    },
+                    minLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp),
                 )
                 Text("成员（召唤时一次加入勾选的专家）", style = MaterialTheme.typography.titleSmall)
                 if (experts.isEmpty()) {
@@ -921,6 +935,7 @@ private fun TeamEditorDialog(
                             name = name.trim(),
                             description = description.trim(),
                             expertIds = experts.map { it.id }.filter { it in members },
+                            leadPrompt = leadPrompt.trim(),
                         )
                     )
                 },

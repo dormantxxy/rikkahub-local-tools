@@ -328,6 +328,7 @@ fun ExpertPickerSheet(
                                 subtitle = buildString {
                                     if (team.description.isNotBlank()) append(team.description).append(" · ")
                                     append("$memberCount 位专家")
+                                    if (team.leadPrompt.isNotBlank()) append(" · 有团队流程")
                                 },
                                 checked = team.id in checkedTeams,
                                 onToggle = {

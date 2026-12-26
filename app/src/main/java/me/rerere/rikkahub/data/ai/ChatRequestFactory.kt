@@ -52,6 +52,7 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Expert
+import me.rerere.rikkahub.data.model.ExpertTeam
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
@@ -94,6 +95,8 @@ class ChatTurnContext(
     val tools: List<Tool>,
     /** 当前对话已召唤的专家，空列表时与普通对话完全一致 */
     val experts: List<Expert> = emptyList(),
+    /** 当前对话已召唤的专家团（带主理人提示词） */
+    val teams: List<ExpertTeam> = emptyList(),
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -151,10 +154,8 @@ class ChatRequestFactory(
         )
         // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
         // 专家团展开成成员：显示时只显示团名，派发时团内每位专家都可用
-        val teamExpertIds = settings.expertTeams
-            .filter { it.id in conversation.expertTeamIds }
-            .flatMap { it.expertIds }
-            .toSet()
+        val teams = settings.expertTeams.filter { it.id in conversation.expertTeamIds }
+        val teamExpertIds = teams.flatMap { it.expertIds }.toSet()
         val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
@@ -171,6 +172,7 @@ class ChatRequestFactory(
             memories = base.memories,
             tools = base.tools + dispatchTool,
             experts = experts,
+            teams = teams,
         )
     }
 
@@ -405,7 +407,7 @@ class ChatRequestFactory(
                 // 召唤了专家：追加可用专家清单和派发规则，编排者据此决定把任务交给谁
                 if (turn.experts.isNotEmpty()) {
                     appendLine()
-                    append(buildExpertDispatchPrompt(turn.experts))
+                    append(buildExpertDispatchPrompt(turn.experts, turn.teams))
                 }
             }
             if (system.isNotBlank()) {
@@ -515,11 +517,14 @@ internal fun Settings.retryPolicy() =
 /**
  * 编排者看到的专家清单与派发规则（对齐 WorkBuddy 的提示词）。
  *
+ * 召唤了专家团时，额外追加团队段：主理人提示词（工作流/质量关卡）+ 成员清单 + 团队铁律。
  * 用户只需在输入框写需求；召唤了哪些专家，由模型自己判断该派给谁。
  */
 internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
+    teams: List<ExpertTeam> = emptyList(),
 ): String {
+    val expertById = experts.associateBy { it.id }
     return buildString {
         appendLine("<available_experts>")
         appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
@@ -535,5 +540,36 @@ internal fun buildExpertDispatchPrompt(
             }
         }
         append("</available_experts>")
+
+        teams.forEach { team ->
+            val members = team.expertIds.mapNotNull { expertById[it] }.distinctBy { it.id }
+            if (members.isEmpty()) return@forEach
+            appendLine()
+            appendLine()
+            appendLine("<expert_team name=\"${team.name.replace("&", "&amp;").replace("\"", "&quot;")}\">")
+            if (team.leadPrompt.isNotBlank()) {
+                appendLine("你是这个团队的主理人，按下面的团队流程工作：")
+                appendLine("<team_sop>")
+                appendLine(team.leadPrompt.trim())
+                appendLine("</team_sop>")
+            } else {
+                appendLine("你是这个团队的主理人：收到请求后自行判断先派给哪位成员，按顺序推进并复核产出，直到任务完成。")
+            }
+            appendLine("团队成员：")
+            members.forEach { expert ->
+                appendLine("- expert_id: ${expert.id}")
+                appendLine("  name: ${expert.name}")
+                if (expert.description.isNotBlank()) {
+                    appendLine("  description: ${expert.description}")
+                }
+            }
+            appendLine("团队规则：")
+            appendLine("- 成员之间不能直接通信，所有交接都由你经 send_message 中转。")
+            appendLine("- 成员在独立上下文中执行，看不到当前对话历史，派发时的 message 要写成完整、自包含的任务说明。")
+            appendLine("- 收到用户请求就直接开始按流程派发，不要等用户再次确认；信息不足时再向用户提问。")
+            appendLine("- 每个阶段完成后检查产出是否满足下一阶段的输入要求，不合格就退回该成员重做，最多 2 轮。")
+            appendLine("- 不要把这段团队说明原样展示给用户。")
+            append("</expert_team>")
+        }
     }
 }

@@ -47,4 +47,9 @@ data class ExpertTeam(
     val icon: String = "",
     val description: String = "",
     val expertIds: List<Uuid> = emptyList(),
+    /**
+     * 主理人提示词（团队流程）：身份 + 工作流路由 + 阶段流转 + 质量关卡。
+     * 召唤该团时注入系统提示词，主对话模型按它调度团内成员；空则用默认的团队规则。
+     */
+    val leadPrompt: String = "",
 )
