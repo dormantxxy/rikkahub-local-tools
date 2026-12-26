@@ -56,6 +56,7 @@ import me.rerere.rikkahub.data.model.ExpertTeam
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.model.resolvedSystemPrompt
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
@@ -134,6 +135,38 @@ class ChatRequestFactory(
         val model = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
         val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
+        // 专家团展开成成员：显示时只显示团名，派发时团内每位专家都可用
+        val teams = settings.expertTeams.filter { it.id in conversation.expertTeamIds }
+        val teamExpertIds = teams.flatMap { it.expertIds }.toSet()
+        val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
+
+        // 单专家直接聊：只召唤了一位专家、没召唤团，且会话选了直接模式 → 整个对话由该专家回复，
+        // 不注册 send_message、不注入编排者提示词
+        val directExpert = experts.singleOrNull()?.takeIf { conversation.expertDirect && teams.isEmpty() }
+        if (directExpert != null) {
+            val expertModel = directExpert.chatModelId?.let { settings.findModelById(it) } ?: model
+            val expertAssistant = assistant.asExpertAssistant(directExpert, expertModel)
+            return ChatTurnContext(
+                settings = settings,
+                assistant = expertAssistant,
+                model = expertModel,
+                providerSetting = expertModel.findProvider(settings.providers) ?: provider,
+                conversationId = conversation.id,
+                conversationSystemPrompt = conversation.customSystemPrompt,
+                workspaceCwd = conversation.workspaceCwd,
+                memories = emptyList(),
+                tools = chatToolFactory.createTools(
+                    settings = settings,
+                    assistant = expertAssistant,
+                    model = expertModel,
+                    conversationId = conversation.id,
+                    workspaceCwd = conversation.workspaceCwd,
+                    extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
+                ),
+            )
+        }
+
         val base = ChatTurnContext(
             settings = settings,
             assistant = assistant,
@@ -152,11 +185,6 @@ class ChatRequestFactory(
                 workspaceCwd = conversation.workspaceCwd,
             ),
         )
-        // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
-        // 专家团展开成成员：显示时只显示团名，派发时团内每位专家都可用
-        val teams = settings.expertTeams.filter { it.id in conversation.expertTeamIds }
-        val teamExpertIds = teams.flatMap { it.expertIds }.toSet()
-        val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
             runExpert(base, expert, task)
@@ -176,6 +204,22 @@ class ChatRequestFactory(
         )
     }
 
+    /** 专家的模型、提示词、工具子集、技能和深度思考套到会话助手上，子代理与单专家直接聊共用 */
+    private fun Assistant.asExpertAssistant(expert: Expert, expertModel: Model): Assistant = copy(
+        id = expert.id,
+        name = expert.name.ifBlank { name },
+        systemPrompt = expert.resolvedSystemPrompt(),
+        chatModelId = expertModel.id,
+        temperature = expert.temperature ?: temperature,
+        reasoningLevel = expert.reasoningLevel,
+        localTools = expert.localTools ?: localTools,
+        enabledSkills = expert.enabledSkills.orEmpty(),
+        enableMemory = false,
+        enableRecentChatsReference = false,
+        // 单专家直接对话时不让会话自定义 system prompt 顶掉专家人设
+        allowConversationSystemPrompt = false,
+    )
+
     /**
      * 跑一个专家子代理：独立上下文、专家的模型/工具/技能，只把最终文本回传给编排者。
      *
@@ -188,18 +232,8 @@ class ChatRequestFactory(
             ?: context.model
         val providerSetting = expertModel.findProvider(settings.providers)
             ?: context.providerSetting
-        // 专家可以有自己的工具子集；没配置就沿用会话助手的
-        val expertAssistant = context.assistant.copy(
-            id = expert.id,
-            name = expert.name.ifBlank { context.assistant.name },
-            systemPrompt = expert.systemPrompt,
-            chatModelId = expertModel.id,
-            temperature = expert.temperature ?: context.assistant.temperature,
-            localTools = expert.localTools ?: context.assistant.localTools,
-            enabledSkills = expert.enabledSkills.orEmpty(),
-            enableMemory = false,
-            enableRecentChatsReference = false,
-        )
+        // 专家可以有自己的工具子集、模型、技能；没配置就沿用会话助手的
+        val expertAssistant = context.assistant.asExpertAssistant(expert, expertModel)
         val tools = chatToolFactory.createTools(
             settings = settings,
             assistant = expertAssistant,
@@ -220,18 +254,10 @@ class ChatRequestFactory(
             stream = false,
             retry = settings.retryPolicy(),
         )
-        // 专家没写提示词时给一个最小角色说明；不要拿主对话助手的提示词，里面是编排者的规则
-        val expertSystemPrompt = expert.systemPrompt.ifBlank {
-            buildString {
-                append("你是「").append(expert.name.ifBlank { "专家" }).append("」")
-                if (expert.description.isNotBlank()) append("：").append(expert.description)
-                append("。直接完成派发给你的任务，给出清晰、可执行的结论。")
-            }
-        }
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 val system = buildString {
-                    append(expertSystemPrompt)
+                    append(expertAssistant.systemPrompt)
                     // 工具的系统提示词要一起给（比如技能清单），否则专家不知道能用哪些技能
                     tools.forEach { tool ->
                         appendLine()
@@ -246,11 +272,11 @@ class ChatRequestFactory(
                     messages = requestMessages,
                     params = TextGenerationParams(
                         model = expertModel,
-                        temperature = expert.temperature ?: context.assistant.temperature,
-                        topP = context.assistant.topP,
-                        maxTokens = context.assistant.maxTokens,
+                        temperature = expertAssistant.temperature,
+                        topP = expertAssistant.topP,
+                        maxTokens = expertAssistant.maxTokens,
                         tools = tools,
-                        reasoningLevel = expert.reasoningLevel,
+                        reasoningLevel = expertAssistant.reasoningLevel,
                         sessionId = context.conversationId.toString(),
                     ),
                 )

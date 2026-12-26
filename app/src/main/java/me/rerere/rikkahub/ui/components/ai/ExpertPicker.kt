@@ -74,6 +74,9 @@ fun ExpertChipsRow(
     onOpenPicker: () -> Unit,
     onRemoveExpert: (Uuid) -> Unit,
     onRemoveTeam: (Uuid) -> Unit,
+    /** 恰好召唤一位专家时显示直接聊 / 模型派发切换；null 不显示 */
+    directMode: Boolean? = null,
+    onToggleDirect: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (summonedExperts.isEmpty() && summonedTeams.isEmpty()) return
@@ -99,6 +102,23 @@ fun ExpertChipsRow(
                 onOpen = onOpenPicker,
                 onRemove = { onRemoveExpert(expert.id) },
             )
+        }
+        if (directMode != null) {
+            item(key = "direct-mode") {
+                FilterChip(
+                    selected = directMode,
+                    onClick = onToggleDirect,
+                    label = { Text(if (directMode) "直接聊" else "模型派发") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (directMode) HugeIcons.UserCircle else HugeIcons.UserMultiple,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    shape = RoundedCornerShape(50),
+                )
+            }
         }
     }
 }
@@ -184,8 +204,9 @@ fun ExpertPickerSheet(
     providers: List<ProviderSetting>,
     selectedIds: List<Uuid>,
     selectedTeamIds: List<Uuid>,
+    selectedDirect: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (List<Uuid>, List<Uuid>) -> Unit,
+    onConfirm: (List<Uuid>, List<Uuid>, Boolean) -> Unit,
     onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
 ) {
     val sheetState = rememberBottomSheetState(
@@ -202,6 +223,8 @@ fun ExpertPickerSheet(
     var checkedTeams by remember {
         mutableStateOf(selectedTeamIds.toSet().filter { id -> teams.any { it.id == id } }.toSet())
     }
+    // 只有恰好选了一位专家、没选团时才有意义
+    var direct by remember { mutableStateOf(selectedDirect) }
     var modelTargetExpert by remember { mutableStateOf<Expert?>(null) }
     val expertModelState = rememberModelListState(
         modelId = modelTargetExpert?.chatModelId,
@@ -343,6 +366,34 @@ fun ExpertPickerSheet(
                     }
                 }
             }
+            val singleExpert = checked.size == 1 && checkedTeams.isEmpty()
+            if (singleExpert) {
+                Text(
+                    text = "只有一位专家，选择回复方式",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                ConnectedChoiceButtons(
+                    options = listOf(false, true),
+                    selected = direct,
+                    onSelect = { direct = it },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { option, selected ->
+                    ConnectedChoiceLabel(
+                        text = if (option) "直接聊" else "模型派发",
+                        selected = selected,
+                        icon = if (option) HugeIcons.UserCircle else HugeIcons.UserMultiple,
+                    )
+                }
+                Text(
+                    text = if (direct) {
+                        "这位专家用自己的提示词、模型和技能直接回复你，不经过主模型"
+                    } else {
+                        "主模型当编排者，判断需要时用 send_message 把任务派发给这位专家"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -357,7 +408,9 @@ fun ExpertPickerSheet(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onDismiss) { Text("取消") }
-                TextButton(onClick = { onConfirm(checked.toList(), checkedTeams.toList()) }) { Text("确定") }
+                TextButton(onClick = {
+                    onConfirm(checked.toList(), checkedTeams.toList(), direct && singleExpert)
+                }) { Text("确定") }
             }
         }
     }

@@ -41,9 +41,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.BuiltinExperts
-import me.rerere.rikkahub.data.model.fillBuiltinExpertIcons
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
-import me.rerere.rikkahub.data.model.syncBuiltinTeamLeadPrompts
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -237,7 +235,7 @@ class SettingsStore internal constructor(
         // 整份设置的 JSON 解码很重，不能放在主线程
         scope.launch(Dispatchers.Default) {
             state.value = try {
-                preferencesFlow.first().toSettings().normalized().fillBuiltinExpertIcons()
+                preferencesFlow.first().toSettings().normalized()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -246,14 +244,11 @@ class SettingsStore internal constructor(
                 Runtime.getRuntime().halt(1)
                 throw e
             }
-            // 第一次启动补上内置专家和专家团；内置清单扩充（版本号变大）时补发新增的
+            // 第一次启动补上内置专家和专家团；内置清单扩充（版本号变大）时补发新增的，只补缺不覆盖
             if (!state.value.expertsSeeded || state.value.expertsSeedVersion < BuiltinExperts.SEED_VERSION) {
                 runCatching { update { it.seedBuiltinExperts() } }
                     .onFailure { Log.e(TAG, "Failed to seed builtin experts", it) }
             }
-            // 内置专家团升级：老版本写入的内置团补上团队流程（只补空缺，不覆盖用户改过的）
-            runCatching { update { it.syncBuiltinTeamLeadPrompts() } }
-                .onFailure { Log.e(TAG, "Failed to sync builtin team prompts", it) }
         }
     }
 

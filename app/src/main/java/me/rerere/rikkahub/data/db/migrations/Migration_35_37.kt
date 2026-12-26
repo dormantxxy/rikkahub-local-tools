@@ -40,3 +40,12 @@ val Migration_36_37 = object : Migration(36, 37) {
         }
     }
 }
+
+/** 会话表新增单专家模式列：只召唤一位专家时可直接跟专家聊（true）或交给主模型派发（false） */
+val Migration_37_38 = object : Migration(37, 38) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        if (!db.hasColumn("ConversationEntity", "expert_direct")) {
+            db.execSQL("ALTER TABLE `ConversationEntity` ADD COLUMN `expert_direct` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+}

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
@@ -67,9 +71,10 @@ import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
+import me.rerere.rikkahub.data.model.resetBuiltinExperts
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
-import me.rerere.rikkahub.data.model.syncBuiltinTeamLeadPrompts
 import me.rerere.rikkahub.data.skills.SkillManager
+import me.rerere.rikkahub.data.skills.SkillMarket
 import me.rerere.rikkahub.ui.components.ai.EXPERT_ICON_OPTIONS
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
 import me.rerere.rikkahub.ui.components.ai.ModelField
@@ -141,6 +146,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     var creatingTeam by remember { mutableStateOf(false) }
     var deletingExpert by remember { mutableStateOf<Expert?>(null) }
     var deletingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -259,10 +265,10 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
                     item(
                         onClick = {
                             showAddSheet = false
-                            vm.updateSettings { it.seedBuiltinExperts().syncBuiltinTeamLeadPrompts() }
+                            confirmReset = true
                         },
                         headlineContent = { Text("恢复内置专家") },
-                        supportingContent = { Text("补回被删掉的内置专家和专家团") },
+                        supportingContent = { Text("补回并重置内置专家和专家团（自建的不受影响）") },
                         leadingContent = { CardGroupIcon(HugeIcons.Refresh) },
                     )
                     item(
@@ -286,11 +292,6 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
             expertSkills = expertSkillInfos,
             providers = settings.providers,
-            onOpenMarket = {
-                creatingExpert = false
-                editingExpert = null
-                navController.navigate(me.rerere.rikkahub.Screen.SettingExpertMarket)
-            },
             onDismiss = {
                 creatingExpert = false
                 editingExpert = null
@@ -376,6 +377,20 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
         onDismiss = { deletingTeam = null },
     ) {
         Text("确定删除「${deletingTeam?.name?.ifBlank { "未命名专家团" }.orEmpty()}」？只会解散这个团，成员专家仍保留。")
+    }
+
+    RikkaConfirmDialog(
+        show = confirmReset,
+        title = "恢复内置专家",
+        confirmText = "恢复",
+        dismissText = "取消",
+        onConfirm = {
+            confirmReset = false
+            vm.updateSettings { it.seedBuiltinExperts().resetBuiltinExperts() }
+        },
+        onDismiss = { confirmReset = false },
+    ) {
+        Text("内置专家和专家团的提示词、成员、图标会还原成默认；你自己新建的专家、团，以及你加进内置团的自建成员都保留。")
     }
 }
 
@@ -578,7 +593,6 @@ private fun ExpertEditorDialog(
     canEditIcon: Boolean,
     expertSkills: List<me.rerere.rikkahub.data.skills.ExpertSkillInfo>,
     providers: List<ProviderSetting>,
-    onOpenMarket: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Expert) -> Unit,
 ) {
@@ -593,6 +607,7 @@ private fun ExpertEditorDialog(
     var inheritTools by remember { mutableStateOf(initial.localTools == null) }
     var tools by remember { mutableStateOf(initial.localTools?.toSet() ?: EXPERT_TOOL_LABELS.map { it.first }.toSet()) }
     var skills by remember { mutableStateOf(initial.enabledSkills.orEmpty()) }
+    var previewSkill by remember { mutableStateOf<me.rerere.rikkahub.data.skills.ExpertSkillInfo?>(null) }
     val modelState = rememberModelListState(
         modelId = chatModelId,
         providers = providers,
@@ -694,34 +709,26 @@ private fun ExpertEditorDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "技能",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onOpenMarket) { Text("技能市场") }
-                }
+                Text(
+                    text = "技能（已选 ${expertSkills.count { it.name in skills }} / 共 ${expertSkills.size}）",
+                    style = MaterialTheme.typography.titleSmall,
+                )
                 if (expertSkills.isEmpty()) {
                     Text(
-                        text = "还没有安装技能，点「技能市场」搜索并安装；安装后所有专家都能勾选。",
+                        text = "还没有安装技能。技能在「设置 → 专家」页右上角的技能市场里安装，装好后所有专家都能在这里勾选。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        expertSkills.forEach { info ->
-                            FilterChipItem(
-                                selected = info.name in skills,
-                                label = info.displayName,
-                                onClick = {
-                                    skills = if (info.name in skills) skills - info.name else skills + info.name
-                                },
-                            )
-                        }
+                    expertSkills.forEach { info ->
+                        ExpertSkillRow(
+                            info = info,
+                            checked = info.name in skills,
+                            onToggle = {
+                                skills = if (info.name in skills) skills - info.name else skills + info.name
+                            },
+                            onShowDetail = { previewSkill = info },
+                        )
                     }
                 }
 
@@ -754,6 +761,13 @@ private fun ExpertEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+
+    previewSkill?.let { info ->
+        SkillPreviewDialog(
+            info = info,
+            onDismiss = { previewSkill = null },
+        )
+    }
 
     if (showIconPicker) {
         IconPickerDialog(
@@ -956,4 +970,107 @@ private fun TeamEditorDialog(
             onDismiss = { showIconPicker = false },
         )
     }
+}
+
+/** 编辑专家时的技能行：一行一个，显示中文名/描述/分类，点整行勾选，点「详情」看 SKILL.md */
+@Composable
+private fun ExpertSkillRow(
+    info: me.rerere.rikkahub.data.skills.ExpertSkillInfo,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    onShowDetail: () -> Unit,
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(16.dp),
+        color = if (checked) MaterialTheme.colorScheme.primaryContainer else CustomColors.listItemColors.containerColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Checkbox(checked = checked, onCheckedChange = { onToggle() })
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = info.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (info.description.isNotBlank()) {
+                    Text(
+                        text = info.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (info.domain.isNotBlank()) {
+                    Text(
+                        text = SkillMarket.domainLabel(info.domain),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
+            }
+            TextButton(onClick = onShowDetail) { Text("详情") }
+        }
+    }
+}
+
+/** 技能详情：中文名、描述、分类和 SKILL.md 原文（本地读，不联网） */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillPreviewDialog(
+    info: me.rerere.rikkahub.data.skills.ExpertSkillInfo,
+    onDismiss: () -> Unit,
+) {
+    val skillManager: SkillManager = koinInject()
+    var skillMd by remember(info.name) { mutableStateOf("") }
+    LaunchedEffect(info.name) {
+        skillMd = withContext(Dispatchers.IO) { skillManager.readExpertSkillMd(info.name) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(info.displayName) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (info.description.isNotBlank()) {
+                    Text(
+                        text = info.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (info.domain.isNotBlank()) {
+                    Text(
+                        text = "分类：${SkillMarket.domainLabel(info.domain)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = skillMd.ifBlank { "（没有 SKILL.md 内容）" },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }

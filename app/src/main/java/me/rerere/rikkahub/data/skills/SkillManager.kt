@@ -71,6 +71,13 @@ class SkillManager(
         )
     }
 
+    /** 读专家技能的 SKILL.md 原文（编辑专家时查看技能是做什么的） */
+    fun readExpertSkillMd(name: String): String {
+        val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name) ?: return ""
+        val file = dir.resolve("SKILL.md")
+        return if (file.isFile) runCatching { file.readText() }.getOrDefault("") else ""
+    }
+
     private fun readMarketMeta(skillDir: File): ExpertSkillMarketMeta? = runCatching {
         val file = skillDir.resolve(MARKET_META_FILE)
         if (!file.exists()) return@runCatching null

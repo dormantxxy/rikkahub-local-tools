@@ -12,7 +12,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 object BuiltinExperts {
 
     /** 内置专家清单版本：新增内置专家后 +1，老用户启动时补发新增的 */
-    const val SEED_VERSION = 2
+    const val SEED_VERSION = 3
 
     private fun id(prefix: Char, index: Int): Uuid =
         Uuid.parse("${prefix}0000000-0000-4000-8000-${index.toString().padStart(12, '0')}")
@@ -418,9 +418,9 @@ object BuiltinExperts {
         team(
             1, "code", "软件开发团",
             "需求、设计、实现、测试、性能一条龙",
-            listOf(10, 11, 2, 1, 5, 6),
+            listOf(10, 11, 2, 1, 5, 6, 3, 35, 37, 31, 32, 34),
             leadPrompt = """
-                你是「软件开发团」的主理人（交付总监）。成员：产品经理、UI/UX 设计师、调试专家、代码审查员、测试工程师、性能优化师，各司其职。
+                你是「软件开发团」的主理人（交付总监）。成员：产品经理、UI/UX 设计师、调试专家、代码审查员、测试工程师、性能优化师、重构工程师、移动端工程师、Git 工作流、算法工程师、提示词工程师、游戏策划，各司其职。
                 一、先做工作流路由（宁选轻流程，不选重流程）：
                 - 快速模式：单页面、小工具、小改动 → 直接派代码审查员，再派测试工程师。
                 - BugFix：有明确报错或现象 → 调试专家 → 代码审查员 → 测试工程师回归。
@@ -436,9 +436,9 @@ object BuiltinExperts {
         team(
             2, "shield", "逆向安全团",
             "反编译分析、安全审计与设备自动化",
-            listOf(4, 23, 2, 25),
+            listOf(4, 23, 2, 25, 33),
             leadPrompt = """
-                你是逆向安全团的主理人。成员：Android 逆向专家、安全审计员、调试专家、自动化脚本师。
+                你是逆向安全团的主理人。成员：Android 逆向专家、安全审计员、调试专家、自动化脚本师、网络安全专家。
                 流程：按「分析 → 验证 → 加固」推进——逆向专家先给结构、关键类与调用链；安全审计员评估风险面；调试专家定位运行期问题；自动化脚本师写可重复执行的验证脚本。
                 涉及破坏性操作时，先让成员给出影响与回滚办法，再由你决定是否执行。
                 最终汇总：分析结论、验证结果、加固建议与回滚方式。
@@ -479,9 +479,9 @@ object BuiltinExperts {
         team(
             6, "graduate", "学习研究团",
             "学习计划、论文阅读与笔记整理",
-            listOf(17, 18, 24),
+            listOf(17, 18, 24, 52, 54),
             leadPrompt = """
-                你是学习研究团的主理人。成员：学习导师、论文助手、会议纪要。
+                你是学习研究团的主理人。成员：学习导师、论文助手、会议纪要、英语学习、时间管理。
                 流程：先派学习导师拆知识树与计划 → 需要读论文时派论文助手提炼方法与实验 → 需要整理时派会议纪要输出笔记与行动项。
                 每阶段确认理解程度，再决定是否进入下一步。
             """.trimIndent(),
@@ -489,9 +489,9 @@ object BuiltinExperts {
         team(
             7, "structure", "技术架构团",
             "架构、前后端、数据库与运维",
-            listOf(29, 27, 26, 28, 30),
+            listOf(29, 27, 26, 28, 30, 39, 38, 36),
             leadPrompt = """
-                你是技术架构团的主理人。成员：架构师、后端工程师、前端工程师、数据库专家、运维工程师。
+                你是技术架构团的主理人。成员：架构师、后端工程师、前端工程师、数据库专家、运维工程师、SQL 优化、Linux 命令、技术写作。
                 流程：架构师先给模块划分、接口契约与取舍 → 需要落地时派后端 / 前端 / 数据库实现 → 运维工程师确认部署、监控与回滚方案。
                 每个阶段把上一步产出摘要传给下一位；跨角色冲突（如接口与库表不一致）由你裁决并说明理由。
             """.trimIndent(),
@@ -499,9 +499,9 @@ object BuiltinExperts {
         team(
             8, "pencil", "写作创作团",
             "小说、文案、学术写作与翻译",
-            listOf(56, 12, 57, 13),
+            listOf(56, 12, 57, 13, 41),
             leadPrompt = """
-                你是写作创作团的主理人。成员：小说写作、文案编辑、学术写作、翻译润色。
+                你是写作创作团的主理人。成员：小说写作、文案编辑、学术写作、翻译润色、演讲稿。
                 流程：小说写作定人物与冲突 → 文案编辑润色表达 → 学术场景由学术写作规范论证与引用 → 需要跨语言时派翻译润色。
                 有争议的写法给出两版并说明取舍。
             """.trimIndent(),
@@ -546,6 +546,26 @@ object BuiltinExperts {
                 一次只派必要的人，不要为了用流程而用流程。
             """.trimIndent(),
         ),
+        team(
+            13, "idea", "创业商务团",
+            "方向验证、商业模式、融资路演、谈判与商务邮件",
+            listOf(45, 46, 47, 42, 40),
+            leadPrompt = """
+                你是创业商务团的主理人。成员：创业顾问、商业模式、融资路演、谈判教练、商务邮件。
+                流程：先派创业顾问做方向验证与最小可行产品 → 商业模式梳理价值主张、收入与成本 → 需要融资时派融资路演做 BP 结构与投资人问答 → 具体谈判派谈判教练 → 对外正式沟通派商务邮件。
+                每个阶段要求给出可执行的下一步与需要用户拍板的选项；没有数据时标注假设，不要编造。
+            """.trimIndent(),
+        ),
+        team(
+            14, "terminal", "工程效能团",
+            "重构、Git 工作流、命令排障、SQL 优化与技术文档",
+            listOf(3, 37, 38, 39, 36),
+            leadPrompt = """
+                你是工程效能团的主理人。成员：重构工程师、Git 工作流、Linux 命令、SQL 优化、技术写作。
+                流程：按「诊断 → 小步改 → 验证 → 补文档」推进——Git 工作流先看分支/历史与回滚方案，Linux 命令和 SQL 优化定位问题，重构工程师做行为不变的小步重构，重构完再跑验证，技术写作补变更说明与文档。
+                每一步改动都要有验证方法；风险高的操作先给回滚方案。
+            """.trimIndent(),
+        ),
     )
 }
 
@@ -559,65 +579,56 @@ fun Settings.seedBuiltinExperts(): Settings {
     val existingNames = experts.map { it.name }.toSet()
     val addExperts = BuiltinExperts.experts.filter { it.id !in existingIds && it.name !in existingNames }
 
-    val allExpertIds = (experts + addExperts).map { it.id }.toSet()
+    // 已存在的内置专家/团只补空缺字段（图标、流程），不覆盖用户改过的内容
+    val builtinExpertById = BuiltinExperts.experts.associateBy { it.id }
+    val mergedExperts = (experts + addExperts).map { expert ->
+        val builtin = builtinExpertById[expert.id] ?: return@map expert
+        if (expert.icon.isBlank() && builtin.icon.isNotBlank()) expert.copy(icon = builtin.icon) else expert
+    }
+
+    val allExpertIds = mergedExperts.map { it.id }.toSet()
+    val builtinTeamById = BuiltinExperts.teams.associateBy { it.id }
     val existingTeamIds = expertTeams.map { it.id }.toSet()
     val existingTeamNames = expertTeams.map { it.name }.toSet()
     val addTeams = BuiltinExperts.teams
         .filter { it.id !in existingTeamIds && it.name !in existingTeamNames }
         .map { team -> team.copy(expertIds = team.expertIds.filter { it in allExpertIds }) }
         .filter { it.expertIds.isNotEmpty() }
+    val mergedTeams = (expertTeams + addTeams).map { team ->
+        val builtin = builtinTeamById[team.id] ?: return@map team
+        var next = team
+        if (next.icon.isBlank() && builtin.icon.isNotBlank()) next = next.copy(icon = builtin.icon)
+        if (next.leadPrompt.isBlank() && builtin.leadPrompt.isNotBlank()) next = next.copy(leadPrompt = builtin.leadPrompt)
+        next
+    }
 
     return copy(
-        experts = experts + addExperts,
-        expertTeams = expertTeams + addTeams,
+        experts = mergedExperts,
+        expertTeams = mergedTeams,
         expertsSeeded = true,
         expertsSeedVersion = BuiltinExperts.SEED_VERSION,
     )
 }
 
 /**
- * 早期测试版内置专家没有图标字段（当时用 emoji 头像），升级后按 id 把图标补回来。
- * 只动图标为空的条目，用户自己设过图标的不碰。
- */
-fun Settings.fillBuiltinExpertIcons(): Settings {
-    val expertIconById = BuiltinExperts.experts.associate { it.id to it.icon }
-    val teamIconById = BuiltinExperts.teams.associate { it.id to it.icon }
-    val needExperts = experts.any { it.icon.isBlank() && expertIconById.containsKey(it.id) }
-    val needTeams = expertTeams.any { it.icon.isBlank() && teamIconById.containsKey(it.id) }
-    if (!needExperts && !needTeams) return this
-    return copy(
-        experts = experts.map { expert ->
-            if (expert.icon.isBlank()) expertIconById[expert.id]?.let { expert.copy(icon = it) } ?: expert else expert
-        },
-        expertTeams = expertTeams.map { team ->
-            if (team.icon.isBlank()) teamIconById[team.id]?.let { team.copy(icon = it) } ?: team else team
-        },
-    )
-}
-
-/**
- * 内置专家团升级：给老版本写入的内置团补上团队流程（leadPrompt），并给旧版「软件开发团」补上调试专家。
+ * 恢复内置专家（真重置）：内置专家与专家团按当前内置定义还原，自建的专家和团保留。
  *
- * 只补空缺，不覆盖用户修改：leadPrompt 为空才补；成员列表与旧版内置定义完全一致时才换成新成员清单。
+ * 用户自己加进内置团的自建成员也保留；内置团里被用户删掉的内置成员按内置定义恢复。
+ * 调用方一般先 [seedBuiltinExperts] 补回被删掉的内置项，再调用它重置。
  */
-fun Settings.syncBuiltinTeamLeadPrompts(): Settings {
-    val builtinById = BuiltinExperts.teams.associateBy { it.id }
-    // build 113 之前内置的软件开发团成员（没有调试专家）
-    val legacySoftwareMembers = listOf(10, 11, 1, 5, 6).map { index ->
-        Uuid.parse("e0000000-0000-4000-8000-${index.toString().padStart(12, '0')}")
+fun Settings.resetBuiltinExperts(): Settings {
+    val builtinExperts = BuiltinExperts.experts.associateBy { it.id }
+    val builtinTeams = BuiltinExperts.teams.associateBy { it.id }
+    val resetExperts = experts.map { builtinExperts[it.id] ?: it }
+    val resetTeams = expertTeams.map { team ->
+        val builtin = builtinTeams[team.id] ?: return@map team
+        val customMembers = team.expertIds.filter { it !in builtinExperts }
+        builtin.copy(expertIds = (builtin.expertIds + customMembers).distinct())
     }
-    var changed = false
-    val updated = expertTeams.map { team ->
-        val builtin = builtinById[team.id] ?: return@map team
-        var next = team
-        if (next.leadPrompt.isBlank() && builtin.leadPrompt.isNotBlank()) {
-            next = next.copy(leadPrompt = builtin.leadPrompt)
-        }
-        if (next.expertIds == legacySoftwareMembers && builtin.expertIds != legacySoftwareMembers) {
-            next = next.copy(expertIds = builtin.expertIds)
-        }
-        if (next != team) changed = true
-        next
-    }
-    return if (changed) copy(expertTeams = updated) else this
+    return copy(
+        experts = resetExperts,
+        expertTeams = resetTeams,
+        expertsSeeded = true,
+        expertsSeedVersion = BuiltinExperts.SEED_VERSION,
+    )
 }

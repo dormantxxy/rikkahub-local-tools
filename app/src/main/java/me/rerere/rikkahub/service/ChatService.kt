@@ -1312,11 +1312,14 @@ class ChatService(
         conversationId: Uuid,
         expertIds: List<Uuid>,
         expertTeamIds: List<Uuid>,
+        expertDirect: Boolean,
     ) {
+        // 单专家直接模式只在恰好一位专家、没召唤团时有效，条件不满足一律当派发模式存
+        val normalizedDirect = expertDirect && expertIds.size == 1 && expertTeamIds.isEmpty()
         updateColumn(
             conversationId = conversationId,
-            transform = { it.copy(expertIds = expertIds, expertTeamIds = expertTeamIds) },
-            persist = { conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds) },
+            transform = { it.copy(expertIds = expertIds, expertTeamIds = expertTeamIds, expertDirect = normalizedDirect) },
+            persist = { conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds, normalizedDirect) },
         )
     }
 

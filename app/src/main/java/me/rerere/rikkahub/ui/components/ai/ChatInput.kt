@@ -149,7 +149,9 @@ fun ChatInput(
     expertTeams: List<me.rerere.rikkahub.data.model.ExpertTeam> = emptyList(),
     summonedExpertIds: List<Uuid> = emptyList(),
     summonedTeamIds: List<Uuid> = emptyList(),
-    onUpdateExperts: (List<Uuid>, List<Uuid>) -> Unit = { _, _ -> },
+    // 只召唤了一位专家时的直接对话模式（true = 直接跟专家聊，false = 交给主模型派发）
+    expertDirect: Boolean = false,
+    onUpdateExperts: (List<Uuid>, List<Uuid>, Boolean) -> Unit = { _, _, _ -> },
     onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
@@ -271,8 +273,10 @@ fun ChatInput(
                     summonedExperts = summonedExperts,
                     summonedTeams = summonedTeams,
                     onOpenPicker = { showExpertPicker = true },
-                    onRemoveExpert = { id -> onUpdateExperts(summonedExpertIds - id, summonedTeamIds) },
-                    onRemoveTeam = { id -> onUpdateExperts(summonedExpertIds, summonedTeamIds - id) },
+                    onRemoveExpert = { id -> onUpdateExperts(summonedExpertIds - id, summonedTeamIds, expertDirect) },
+                    onRemoveTeam = { id -> onUpdateExperts(summonedExpertIds, summonedTeamIds - id, expertDirect) },
+                    directMode = if (summonedExperts.size == 1 && summonedTeams.isEmpty()) expertDirect else null,
+                    onToggleDirect = { onUpdateExperts(summonedExpertIds, summonedTeamIds, !expertDirect) },
                 )
             }
             Surface(
@@ -437,10 +441,11 @@ fun ChatInput(
             providers = settings.providers,
             selectedIds = summonedExpertIds,
             selectedTeamIds = summonedTeamIds,
+            selectedDirect = expertDirect,
             onDismiss = { showExpertPicker = false },
-            onConfirm = { ids, teamIds ->
+            onConfirm = { ids, teamIds, direct ->
                 showExpertPicker = false
-                onUpdateExperts(ids, teamIds)
+                onUpdateExperts(ids, teamIds, direct)
             },
             onUpdateExpertModel = onUpdateExpertModel,
         )

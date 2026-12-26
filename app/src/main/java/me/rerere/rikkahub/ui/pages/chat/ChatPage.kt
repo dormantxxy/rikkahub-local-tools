@@ -467,6 +467,7 @@ private fun ChatPageContent(
                     expertTeams = setting.expertTeams,
                     summonedExpertIds = conversation.expertIds,
                     summonedTeamIds = conversation.expertTeamIds,
+                    expertDirect = conversation.expertDirect,
                     onUpdateExperts = vm::updateConversationExperts,
                     onUpdateExpertModel = vm::updateExpertModel,
                     onMoreClick = {

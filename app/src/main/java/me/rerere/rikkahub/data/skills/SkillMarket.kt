@@ -6,33 +6,46 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 
 /**
  * CherryIN Skills 市场（https://skills.cherryin.ai）的只读客户端。
  *
- * 用的是站点的 tRPC 接口：
- * - skill.catalogPage：搜索/分类分页（GET /api/trpc/skill.catalogPage?input={"json":{...}}）
+ * 用的是站点的 tRPC 接口（参数从站点前端 JS 里核对过）：
+ * - skill.catalogPage：搜索/分类分页（sort=popular/newest/name_asc，mobileSupport=supported，tag=企业版）
  * - skill.catalogCategories：分类列表
  * - skill.getById：技能详情（含 SKILL.md 原文）
  * - /api/skills/<id>/download：技能包 zip
  */
 class SkillMarket(private val client: OkHttpClient) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        // 接口里有的字段会显式返回 null（如 description.zh），按默认值处理而不是反序列化失败
+        coerceInputValues = true
+    }
 
     @Serializable
     data class Localized(val en: String? = null, val zh: String? = null) {
         fun text(): String = zh?.takeIf { it.isNotBlank() } ?: en.orEmpty()
+    }
+
+    /** 排序方式（站点参数值） */
+    enum class Sort(val api: String, val label: String) {
+        POPULAR("popular", "最热"),
+        NEWEST("newest", "最新"),
+        NAME("name_asc", "名称"),
     }
 
     @Serializable
@@ -50,7 +63,12 @@ class SkillMarket(private val client: OkHttpClient) {
         val hasPackage: Boolean = false,
         val downloads: Int = 0,
         val releaseDate: String = "",
-    )
+        val sourceUrl: String = "",
+    ) {
+        val isEnterprise: Boolean get() = "企业版" in tags
+        val supportsMobile: Boolean get() = mobileSupport == "supported"
+        val isCurated: Boolean get() = !SKILLHUB_SOURCE.matches(sourceUrl)
+    }
 
     @Serializable
     data class Page(
@@ -71,29 +89,41 @@ class SkillMarket(private val client: OkHttpClient) {
         val author: String = "",
         val version: String = "",
         val tags: List<String> = emptyList(),
+        val mobileSupport: String = "",
         val packageName: String = "",
         val packageSize: Long = 0,
         val hasPackage: Boolean = false,
         val downloads: Int = 0,
+        val releaseDate: String = "",
+        val sourceUrl: String = "",
         val skillMd: String = "",
-    )
+    ) {
+        val isEnterprise: Boolean get() = "企业版" in tags
+        val supportsMobile: Boolean get() = mobileSupport == "supported"
+        val isCurated: Boolean get() = !SKILLHUB_SOURCE.matches(sourceUrl)
+    }
 
-    /** 搜索 / 分页；[query] 为空时就是按分类浏览 */
+    /** 搜索 / 分页；[query] 为空时就是按分类浏览。q 会同时匹配技能名称、作者和标签 */
     suspend fun search(
         query: String = "",
         category: String? = null,
         cursor: String? = null,
+        sort: Sort = Sort.POPULAR,
+        mobileOnly: Boolean = false,
+        enterpriseOnly: Boolean = false,
         limit: Int = 30,
     ): Page = withContext(Dispatchers.IO) {
-        val input = buildString {
-            append("{\"json\":{\"limit\":").append(limit)
-            append(",\"locale\":\"zh\"")
-            if (query.isNotBlank()) append(",\"q\":\"").append(query.escapeJson()).append("\"")
-            if (!category.isNullOrBlank()) append(",\"category\":\"").append(category.escapeJson()).append("\"")
-            if (!cursor.isNullOrBlank()) append(",\"cursor\":\"").append(cursor.escapeJson()).append("\"")
-            append("}}")
+        val input = buildJsonObject {
+            put("limit", limit)
+            put("locale", "zh")
+            put("sort", sort.api)
+            if (query.isNotBlank()) put("q", query)
+            if (!category.isNullOrBlank()) put("category", category)
+            if (!cursor.isNullOrBlank()) put("cursor", cursor)
+            if (mobileOnly) put("mobileSupport", "supported")
+            if (enterpriseOnly) put("tag", ENTERPRISE_TAG)
         }
-        val element = trpc("skill.catalogPage", input)
+        val element = trpc("skill.catalogPage", buildJsonObject { put("json", input) }.toString())
         json.decodeFromJsonElement<Page>(element)
     }
 
@@ -109,12 +139,18 @@ class SkillMarket(private val client: OkHttpClient) {
     }
 
     suspend fun detail(id: String): Detail = withContext(Dispatchers.IO) {
-        val element = trpc("skill.getById", "{\"json\":{\"id\":\"${id.escapeJson()}\"}}")
+        val input = buildJsonObject {
+            put("json", buildJsonObject { put("id", id) })
+        }
+        val element = trpc("skill.getById", input.toString())
         json.decodeFromJsonElement<Detail>(element)
     }
 
-    /** 下载技能包（zip 字节），限制最大 20MB 防止异常响应把内存打爆 */
-    suspend fun download(id: String): ByteArray = withContext(Dispatchers.IO) {
+    /** 下载技能包（zip 字节），限制最大 20MB；[onProgress] 回报已下载/总字节数（未知时 total 为 -1） */
+    suspend fun download(
+        id: String,
+        onProgress: suspend (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): ByteArray = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("$BASE/api/skills/${id}/download")
             .header("User-Agent", "RikkaHub")
@@ -122,11 +158,23 @@ class SkillMarket(private val client: OkHttpClient) {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("下载失败：HTTP ${response.code}")
             val body = response.body ?: error("下载失败：空响应")
-            if (body.contentLength() > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+            val contentLength = body.contentLength()
+            if (contentLength > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+            val total = if (contentLength > 0) contentLength else -1L
+            val out = ByteArrayOutputStream(contentLength.coerceIn(0L, 1L shl 20).toInt())
+            val buffer = okio.Buffer()
+            var downloaded = 0L
             val source = body.source()
-            source.request(MAX_DOWNLOAD_BYTES + 1)
-            if (source.buffer.size > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
-            body.bytes()
+            onProgress(0L, total)
+            while (true) {
+                val read = source.read(buffer, 16L * 1024)
+                if (read == -1L) break
+                downloaded += read
+                if (downloaded > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+                out.write(buffer.readByteArray())
+                onProgress(downloaded, total)
+            }
+            out.toByteArray()
         }
     }
 
@@ -149,21 +197,44 @@ class SkillMarket(private val client: OkHttpClient) {
         return data["json"] ?: error("响应格式不对")
     }
 
-    private fun String.escapeJson(): String = buildString(length) {
-        this@escapeJson.forEach { c ->
-            when (c) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> if (c < ' ') append("\\u%04x".format(c.code)) else append(c)
-            }
-        }
-    }
-
     companion object {
         const val BASE = "https://skills.cherryin.ai"
+        const val ENTERPRISE_TAG = "企业版"
         private const val MAX_DOWNLOAD_BYTES = 20L * 1024 * 1024
+
+        /** skillhub.cn 上托管的第三方来源（站点会给它「第三方」徽章，其余显示「精选」） */
+        private val SKILLHUB_SOURCE = Regex(
+            "^https://skillhub\\.cn/skills/[a-z0-9_-]+/[a-z0-9_-]+/?$",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** 站点前端的分类中文名（先查专属映射，再查通用 domain 表） */
+        private val CATEGORY_ZH = mapOf(
+            "Productivity" to "办公效率",
+            "Developer Tools" to "开发编程",
+            "Data & Analytics" to "数据分析",
+            "Design" to "设计多媒体",
+            "Documentation" to "知识管理与文档",
+        )
+
+        private val DOMAIN_ZH = mapOf(
+            "AI & Agents" to "AI 与智能体",
+            "Product & Planning" to "产品与规划",
+            "Web Development" to "Web 开发",
+            "Communication" to "通讯协作",
+            "Automation" to "自动化",
+            "Other" to "其他",
+            "Internal" to "内部测试",
+        )
+
+        /** 分类 / domain 的中文显示名：skillhub: 前缀直接取后面的中文，其余查站点映射 */
+        fun categoryLabel(id: String): String {
+            if (id.startsWith("skillhub:")) {
+                return id.removePrefix("skillhub:").ifBlank { id }
+            }
+            return CATEGORY_ZH[id] ?: DOMAIN_ZH[id] ?: id
+        }
+
+        fun domainLabel(domain: String): String = categoryLabel(domain)
     }
 }

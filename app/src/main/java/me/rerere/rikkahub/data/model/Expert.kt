@@ -38,6 +38,19 @@ data class Expert(
 )
 
 /**
+ * 专家实际使用的系统提示词：自己写了就用，没写给一个最小角色说明。
+ *
+ * 子代理与单专家直接对话共用；不要拿主对话助手的提示词，里面是编排者的规则。
+ */
+fun Expert.resolvedSystemPrompt(): String = systemPrompt.ifBlank {
+    buildString {
+        append("你是「").append(name.ifBlank { "专家" }).append("」")
+        if (description.isNotBlank()) append("：").append(description)
+        append("。直接完成交给你的任务，给出清晰、可执行的结论。")
+    }
+}
+
+/**
  * 专家团：一组专家的集合。召唤时把团里全部专家加入当前对话的可用专家。
  */
 @Serializable

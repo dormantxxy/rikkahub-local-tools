@@ -474,6 +474,7 @@ class ConversationRepository(
             lorebookIds = JsonInstant.encodeToString(conversation.lorebookIds),
             expertIds = JsonInstant.encodeToString(conversation.expertIds),
             expertTeamIds = JsonInstant.encodeToString(conversation.expertTeamIds),
+            expertDirect = conversation.expertDirect,
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
@@ -499,6 +500,7 @@ class ConversationRepository(
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
             expertIds = JsonInstant.decodeFromString(conversationEntity.expertIds),
             expertTeamIds = JsonInstant.decodeFromString(conversationEntity.expertTeamIds),
+            expertDirect = conversationEntity.expertDirect,
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = conversationEntity.config.ifEmpty { null }?.let { JsonInstant.decodeFromString(it) },
@@ -548,12 +550,18 @@ class ConversationRepository(
         conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
     }
 
-    /** 当前对话召唤的专家与专家团，只更新这两列，不重写消息节点 */
-    suspend fun updateExperts(conversationId: Uuid, expertIds: List<Uuid>, expertTeamIds: List<Uuid>) {
+    /** 当前对话召唤的专家、专家团与单专家模式，只更新这三列，不重写消息节点 */
+    suspend fun updateExperts(
+        conversationId: Uuid,
+        expertIds: List<Uuid>,
+        expertTeamIds: List<Uuid>,
+        expertDirect: Boolean,
+    ) {
         conversationDAO.updateExperts(
             id = conversationId.toString(),
             expertIds = JsonInstant.encodeToString(expertIds),
             expertTeamIds = JsonInstant.encodeToString(expertTeamIds),
+            expertDirect = expertDirect,
         )
     }
 

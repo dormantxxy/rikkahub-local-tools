@@ -32,6 +32,9 @@ data class ConversationEntity(
     val expertIds: String = "[]",
     @ColumnInfo("expert_team_ids", defaultValue = "[]")
     val expertTeamIds: String = "[]",
+    // 只召唤了一位专家时：true 表示直接由该专家回复（单专家模式），false 表示交给主模型用 send_message 派发
+    @ColumnInfo("expert_direct", defaultValue = "0")
+    val expertDirect: Boolean = false,
     @ColumnInfo("workspace_cwd", defaultValue = "")
     val workspaceCwd: String = "",
     @ColumnInfo("folder_id", defaultValue = "")

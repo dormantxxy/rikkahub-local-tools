@@ -33,6 +33,8 @@ data class Conversation(
     // 当前对话已召唤的专家与专家团（团队展开成成员参与派发，显示时仍然只显示团名）
     val expertIds: List<Uuid> = emptyList(),
     val expertTeamIds: List<Uuid> = emptyList(),
+    /** 只召唤了一位专家（没有召唤团）时：true = 直接跟这位专家聊，false = 交给主模型派发 */
+    val expertDirect: Boolean = false,
     // 会话开始后固定的配置，null 表示尚未开始、跟随助手
     val config: ConversationConfig? = null,
     // Absolute path inside the workspace rootfs
