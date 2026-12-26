@@ -1322,19 +1322,48 @@ class ChatService(
     ) {
         // 单专家直接模式只在恰好一位专家、没召唤团时有效，条件不满足一律当派发模式存
         val normalizedDirect = expertDirect && expertIds.size == 1 && expertTeamIds.isEmpty()
+        val hasSummoned = expertIds.isNotEmpty() || expertTeamIds.isNotEmpty()
         updateColumn(
             conversationId = conversationId,
-            transform = { it.copy(expertIds = expertIds, expertTeamIds = expertTeamIds, expertDirect = normalizedDirect) },
-            persist = { conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds, normalizedDirect) },
+            transform = {
+                it.copy(
+                    expertIds = expertIds,
+                    expertTeamIds = expertTeamIds,
+                    expertDirect = normalizedDirect,
+                    // 「AI 生成」与召唤的专家/团互斥：选了专家/团就关掉 AI 生成
+                    expertCreator = if (hasSummoned) false else it.expertCreator,
+                )
+            },
+            persist = {
+                conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds, normalizedDirect)
+                if (hasSummoned) conversationRepo.updateExpertCreator(conversationId, false)
+            },
         )
     }
 
-    /** 开关当前会话的「AI 生成专家」工具（会话级，持久化） */
+    /** 开关当前会话的「AI 生成专家」工具（会话级，持久化）；与已召唤的专家/团互斥 */
     suspend fun updateExpertCreator(conversationId: Uuid, enabled: Boolean) {
         updateColumn(
             conversationId = conversationId,
-            transform = { it.copy(expertCreator = enabled) },
-            persist = { conversationRepo.updateExpertCreator(conversationId, enabled) },
+            transform = {
+                if (enabled) {
+                    // 开启 AI 生成时清空已召唤的专家/团，保证两者永远不会同时显示
+                    it.copy(
+                        expertCreator = true,
+                        expertIds = emptyList(),
+                        expertTeamIds = emptyList(),
+                        expertDirect = false,
+                    )
+                } else {
+                    it.copy(expertCreator = false)
+                }
+            },
+            persist = {
+                if (enabled) {
+                    conversationRepo.updateExperts(conversationId, emptyList(), emptyList(), false)
+                }
+                conversationRepo.updateExpertCreator(conversationId, enabled)
+            },
         )
     }
 
