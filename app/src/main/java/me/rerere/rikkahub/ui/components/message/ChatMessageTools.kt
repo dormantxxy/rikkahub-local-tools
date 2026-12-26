@@ -323,7 +323,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             ),
             onDismissRequest = { showResult = false },
             content = {
-                if (outputUnparsable) {
+                if (outputUnparsable && !renderer.acceptsRawOutput) {
                     DefaultToolPreview(context = context)
                 } else {
                     renderer.Preview(

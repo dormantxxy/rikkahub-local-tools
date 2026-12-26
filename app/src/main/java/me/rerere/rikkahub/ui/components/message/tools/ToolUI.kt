@@ -60,6 +60,9 @@ interface ToolUIRenderer {
     /** 渲染器对应的工具名 */
     val toolName: String
 
+    /** 输出不是 JSON 文本时是否仍由本渲染器负责详情（默认回落到通用 JSON 预览） */
+    val acceptsRawOutput: Boolean get() = false
+
     /** 折叠步骤的图标 */
     fun icon(context: ToolUIContext): ImageVector = HugeIcons.Tools
 
@@ -111,6 +114,7 @@ object ToolUIRegistry {
         WriteFileToolUI,
         ShellToolUI,
         PhoneUseToolUI,
+        SendMessageToolUI,
     ).plus(MemoryFileToolUI.all).associateBy { it.toolName }
 
     /** 查找工具对应的渲染器, 未注册时返回默认渲染器 */

@@ -1,7 +1,14 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.buildJsonObject
@@ -22,6 +29,9 @@ import kotlin.time.TimeSource
 
 // 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
+
+// 并发执行可并发工具时的上限，避免同一 provider 被并发打限流
+private const val PARALLEL_TOOL_LIMIT = 3
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
@@ -172,17 +182,53 @@ internal class AgentLoop(
         return generated
     }
 
-    // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢
+    // 有副作用的工具按调用顺序逐个执行；全部待执行工具都声明可并发且无需审批时（例如同一步派发多个专家）
+    // 并发执行，谁先完成谁先写回，结果仍按调用顺序排在消息里
     private suspend fun executeTools() {
         val tools = checkNotNull(message).getTools().filter { !it.isExecuted }
-        for (tool in tools) {
-            // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
-            val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
-            if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
-            val output = execute(tool)
-            updateTool(tool.toolCallId) {
-                it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
+        val parallel = tools.size > 1 && tools.all { tool ->
+            val runnable = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
+            val definition = findTool(tool.toolName)
+            if (!runnable || definition == null || !definition.parallelizable) {
+                false
+            } else {
+                runCatching { definition.needsApproval(tool.inputAsJson()) }.getOrDefault(true) == false
             }
+        }
+        if (!parallel) {
+            for (tool in tools) {
+                // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
+                val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
+                if (runs) updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+                val output = execute(tool)
+                updateTool(tool.toolCallId) {
+                    it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
+                }
+            }
+            return
+        }
+        // 先把所有工具标成运行中，界面能同时显示多个专家在跑
+        tools.forEach { tool ->
+            updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
+        }
+        coroutineScope {
+            val semaphore = Semaphore(PARALLEL_TOOL_LIMIT)
+            val finished = Channel<Pair<Int, Pair<List<UIMessagePart>, Instant>>>(tools.size)
+            val jobs = tools.mapIndexed { index, tool ->
+                launch(Dispatchers.IO) {
+                    val output = semaphore.withPermit { execute(tool) }
+                    finished.send(index to (output to Clock.System.now()))
+                }
+            }
+            // 由单个协程顺序写回消息状态，谁先完成谁先更新，中途取消时已完成的结果不会丢
+            repeat(tools.size) {
+                val (index, result) = finished.receive()
+                updateTool(tools[index].toolCallId) {
+                    it.copy(output = result.first, finishedAt = result.second)
+                }
+            }
+            finished.close()
+            jobs.forEach { it.join() }
         }
     }
 
@@ -212,7 +258,13 @@ internal class AgentLoop(
         val definition = findTool(tool.toolName) ?: error("Tool ${tool.toolName} not found")
         val args = runCatching { json.parseToJsonElement(tool.input.ifBlank { "{}" }) }
             .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}") }
-        definition.execute(args).ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
+        val executeWithId = definition.executeWithId
+        val output = if (executeWithId != null) {
+            executeWithId(tool.toolCallId, args)
+        } else {
+            definition.execute(args)
+        }
+        output.ifEmpty { listOf(UIMessagePart.Text(EMPTY_TOOL_OUTPUT)) }
     } catch (e: CancellationException) {
         // 取消必须向上传播，否则停止生成会被误报为工具执行错误
         throw e

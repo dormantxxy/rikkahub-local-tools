@@ -141,6 +141,7 @@ val appModule = module {
             localTools = get(),
             skillManager = get(),
             settingsStore = get(),
+            expertRunRepository = get(),
         )
     }
 

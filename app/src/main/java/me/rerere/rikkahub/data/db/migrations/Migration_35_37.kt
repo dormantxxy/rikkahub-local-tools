@@ -58,3 +58,28 @@ val Migration_38_39 = object : Migration(38, 39) {
         }
     }
 }
+
+/** 新增专家运行记录表：保存每次专家运行的思考/工具调用过程，供界面回看（不进模型上下文） */
+val Migration_39_40 = object : Migration(39, 40) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `expert_runs` (
+                `id` TEXT NOT NULL,
+                `conversationId` TEXT NOT NULL,
+                `expertId` TEXT NOT NULL,
+                `expertName` TEXT NOT NULL,
+                `expertIcon` TEXT NOT NULL,
+                `modelName` TEXT NOT NULL,
+                `status` TEXT NOT NULL,
+                `stepsJson` TEXT NOT NULL,
+                `error` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                `finishedAt` INTEGER,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_expert_runs_conversationId` ON `expert_runs` (`conversationId`)")
+    }
+}

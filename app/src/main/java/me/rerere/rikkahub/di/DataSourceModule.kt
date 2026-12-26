@@ -138,6 +138,10 @@ val dataSourceModule = module {
     }
 
     single {
+        get<AppDatabase>().expertRunDao()
+    }
+
+    single {
         UsageRecorder(dao = get(), scope = get<AppScope>())
     }
 

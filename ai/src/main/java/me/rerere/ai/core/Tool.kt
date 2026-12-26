@@ -15,6 +15,10 @@ data class Tool(
     val parameters: () -> InputSchema? = { null },
     val systemPrompt: (model: Model, messages: List<UIMessage>) -> String = { _, _ -> "" },
     val needsApproval: (JsonElement) -> Boolean = { false },
+    /** 能否与同一步里其它「可并发」工具同时执行（如多个专家派发）；有副作用的工具保持 false */
+    val parallelizable: Boolean = false,
+    /** 需要知道本次工具调用 id 的工具用这个（如专家运行记录关联 toolCallId）；为空时走 execute */
+    val executeWithId: (suspend (toolCallId: String, args: JsonElement) -> List<UIMessagePart>)? = null,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 
