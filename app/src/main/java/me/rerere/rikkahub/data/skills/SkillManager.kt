@@ -3,7 +3,12 @@ package me.rerere.rikkahub.data.skills
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FileFolders
 import java.io.File
@@ -14,7 +19,10 @@ class SkillManager(
 ) {
     companion object {
         private const val TAG = "SkillManager"
+        private const val MARKET_META_FILE = ".market.json"
     }
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     private val builtinLock = Any()
 
@@ -33,33 +41,114 @@ class SkillManager(
         return dir
     }
 
-    /** 专家专用技能目录（内置专家技能解压到这里，和主会话的技能目录分开） */
+    /** 专家专用技能目录：只放从技能市场安装的技能，和主会话的技能目录分开 */
     fun getExpertSkillsDir(): File {
         val dir = context.filesDir.resolve(FileFolders.EXPERT_SKILLS)
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
 
-    @Volatile
-    private var expertSkillsExtracted = false
+    private val _expertSkillsVersion = MutableStateFlow(0)
 
-    fun ensureExpertSkillsExtracted() {
-        if (expertSkillsExtracted) return
-        synchronized(builtinLock) {
-            if (expertSkillsExtracted) return
-            runCatching {
-                BuiltinExpertSkills.extractIfNeeded(context, getExpertSkillsDir())
-            }.onFailure {
-                Log.w(TAG, "ensureExpertSkillsExtracted: Failed to extract expert skills", it)
-            }
-            expertSkillsExtracted = true
-        }
+    /** 专家技能安装/卸载后自增，界面据此刷新列表 */
+    val expertSkillsVersion: StateFlow<Int> = _expertSkillsVersion
+
+    /** 专家可选的技能：技能市场安装的全部技能（所有专家共用一份） */
+    fun listExpertSkills(): List<SkillMetadata> = listSkillsIn(getExpertSkillsDir(), builtin = false)
+
+    /** 专家技能列表（带市场里的中文名与描述，用于界面显示） */
+    fun listExpertSkillInfos(): List<ExpertSkillInfo> = listExpertSkills().map { meta ->
+        val market = readMarketMeta(meta.skillDir)
+        ExpertSkillInfo(
+            name = meta.name,
+            displayName = market?.name?.takeIf { it.isNotBlank() } ?: meta.name,
+            description = market?.description?.takeIf { it.isNotBlank() } ?: meta.description,
+            marketId = market?.id,
+            domain = market?.domain.orEmpty(),
+        )
     }
 
-    /** 只给专家用的技能：内置专家技能目录里的全部技能 */
-    fun listExpertSkills(): List<SkillMetadata> {
-        ensureExpertSkillsExtracted()
-        return listSkillsIn(getExpertSkillsDir(), builtin = true)
+    private fun readMarketMeta(skillDir: File): ExpertSkillMarketMeta? = runCatching {
+        val file = skillDir.resolve(MARKET_META_FILE)
+        if (!file.exists()) return@runCatching null
+        json.decodeFromString<ExpertSkillMarketMeta>(file.readText())
+    }.getOrNull()
+
+    /**
+     * 安装技能市场下载的技能包（zip）到专家技能目录。
+     *
+     * zip 里可能是根目录直接放 SKILL.md，也可能包了一层目录；两种都认。
+     * 技能目录名取 SKILL.md frontmatter 的 name，并把市场里的中文名写进 `.market.json` 供界面显示。
+     */
+    suspend fun installExpertSkill(zipBytes: ByteArray, meta: ExpertSkillMarketMeta): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val root = getExpertSkillsDir()
+                val temp = root.resolve(".install-${System.currentTimeMillis()}.tmp")
+                temp.mkdirs()
+                try {
+                    unzipSafely(zipBytes, temp)
+                    // 找 SKILL.md：根目录或唯一一层子目录
+                    val skillDir = when {
+                        temp.resolve("SKILL.md").isFile -> temp
+                        else -> temp.listFiles()?.filter { it.isDirectory }?.singleOrNull()
+                            ?.takeIf { it.resolve("SKILL.md").isFile }
+                            ?: error("技能包里没有找到 SKILL.md")
+                    }
+                    val skillMd = skillDir.resolve("SKILL.md").readText()
+                    val name = SkillValidator.validate(skillMd).getOrThrow()
+
+                    val target = SkillPaths.resolveSkillDir(root, name) ?: error("技能名不合法：$name")
+                    val staging = root.resolve(".staging-$name-${System.currentTimeMillis()}.tmp")
+                    skillDir.copyRecursively(staging, overwrite = true)
+                    staging.resolve(MARKET_META_FILE).writeText(json.encodeToString(meta))
+                    // 替换旧版本
+                    if (target.exists()) {
+                        val backup = root.resolve(".backup-$name-${System.currentTimeMillis()}.tmp")
+                        target.renameTo(backup)
+                        if (staging.renameTo(target)) {
+                            backup.deleteRecursively()
+                        } else {
+                            backup.renameTo(target)
+                            error("安装失败：无法写入技能目录")
+                        }
+                    } else if (!staging.renameTo(target)) {
+                        error("安装失败：无法写入技能目录")
+                    }
+                    _expertSkillsVersion.value += 1
+                    name
+                } finally {
+                    temp.deleteRecursively()
+                }
+            }
+        }
+
+    /** 卸载专家技能（只删专家技能目录里的，不影响主会话技能） */
+    suspend fun uninstallExpertSkill(name: String): Boolean = withContext(Dispatchers.IO) {
+        val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name) ?: return@withContext false
+        val removed = dir.deleteRecursively()
+        if (removed) _expertSkillsVersion.value += 1
+        removed
+    }
+
+    private fun unzipSafely(bytes: ByteArray, targetDir: File) {
+        java.util.zip.ZipInputStream(bytes.inputStream().buffered()).use { zip ->
+            val canonicalRoot = targetDir.canonicalFile
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.replace('\\', '/')
+                if (name.startsWith("/") || name.contains("..")) continue
+                val out = File(canonicalRoot, name).canonicalFile
+                if (!out.path.startsWith(canonicalRoot.path + File.separator) && out != canonicalRoot) continue
+                if (entry.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { zip.copyTo(it) }
+                }
+                zip.closeEntry()
+            }
+        }
     }
 
     /**
@@ -318,3 +407,21 @@ data class SkillMetadata(
 ) {
     val skillFile: File get() = skillDir.resolve("SKILL.md")
 }
+
+/** 技能市场元数据，安装时写进技能目录的 `.market.json`，界面用它显示中文名 */
+@Serializable
+data class ExpertSkillMarketMeta(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val domain: String = "",
+)
+
+/** 专家技能列表项（带市场里的中文名） */
+data class ExpertSkillInfo(
+    val name: String,
+    val displayName: String,
+    val description: String,
+    val marketId: String?,
+    val domain: String,
+)

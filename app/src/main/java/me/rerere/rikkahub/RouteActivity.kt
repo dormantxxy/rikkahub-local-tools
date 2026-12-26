@@ -134,6 +134,7 @@ import me.rerere.rikkahub.ui.pages.setting.SettingFilesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpPage
 import me.rerere.rikkahub.ui.pages.setting.SettingExpertPage
+import me.rerere.rikkahub.ui.pages.setting.SettingExpertMarketPage
 import me.rerere.rikkahub.ui.pages.setting.SettingModelPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderDetailPage
@@ -580,6 +581,10 @@ class RouteActivity : ComponentActivity() {
                                 SettingExpertPage()
                             }
 
+                            entry<Screen.SettingExpertMarket> {
+                                SettingExpertMarketPage()
+                            }
+
                             entry<Screen.SettingMcpDetail> { key ->
                                 SettingMcpDetailPage(id = Uuid.parse(key.serverId))
                             }
@@ -854,6 +859,10 @@ sealed interface Screen : NavKey {
     /** 专家 / 专家团管理 */
     @Serializable
     data object SettingExpert : Screen
+
+    /** 专家技能市场 */
+    @Serializable
+    data object SettingExpertMarket : Screen
 
     @Serializable
     data class SettingMcpDetail(val serverId: String) : Screen

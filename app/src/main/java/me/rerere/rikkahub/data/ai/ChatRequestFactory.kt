@@ -523,20 +523,6 @@ internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
     messages: List<UIMessage>,
 ): String {
-    val lastUserText = messages
-        .lastOrNull { it.role == MessageRole.USER && !it.isSynthetic && !it.isContextCheckpoint }
-        ?.toText()
-        .orEmpty()
-    // 名字长的先匹配：「小明」和「小明明」同时存在时不要把小明明误判成小明
-    val mentioned = buildList {
-        var rest = lastUserText
-        experts.sortedByDescending { it.name.length }.forEach { expert ->
-            if (expert.name.isNotBlank() && rest.contains("@${expert.name}")) {
-                add(expert)
-                rest = rest.replace("@${expert.name}", "")
-            }
-        }
-    }
     return buildString {
         appendLine("<available_experts>")
         appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
@@ -550,13 +536,6 @@ internal fun buildExpertDispatchPrompt(
             if (expert.description.isNotBlank()) {
                 appendLine("  description: ${expert.description}")
             }
-        }
-        if (mentioned.isNotEmpty()) {
-            appendLine()
-            appendLine("用户本轮消息中显式 @ 了以下同事。必须调用 send_message 派发给每个列出的 expert_id，并将 expert_id 设置为对应 agent_id。不要直接回答、不要改派给其他同事，也不要把这段上下文原样展示给用户。")
-            appendLine("<mentioned_experts>")
-            mentioned.forEach { appendLine("- expert_id: ${it.id}") }
-            appendLine("</mentioned_experts>")
         }
         append("</available_experts>")
     }

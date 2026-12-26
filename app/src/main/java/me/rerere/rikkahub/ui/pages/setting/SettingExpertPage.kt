@@ -39,6 +39,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import me.rerere.hugeicons.stroke.CheckmarkCircle02
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit03
 import me.rerere.hugeicons.stroke.Refresh
+import me.rerere.hugeicons.stroke.ShoppingBag01
 import me.rerere.hugeicons.stroke.UserGroup
 import me.rerere.hugeicons.stroke.UserMultiple
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
@@ -125,16 +127,9 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     val teams = settings.expertTeams
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
-    var skillNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    var expertSkillNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        // 技能要读磁盘，放到 IO 线程加载
-        val (sys, expert) = withContext(Dispatchers.IO) {
-            skillManager.listSkills().map { it.name } to skillManager.listExpertSkills().map { it.name }
-        }
-        skillNames = sys
-        expertSkillNames = expert
-    }
+    val installedVersion by skillManager.expertSkillsVersion.collectAsState()
+    val expertSkillInfos = remember(installedVersion) { skillManager.listExpertSkillInfos() }
+    val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
 
     val builtinExpertIds = remember { BuiltinExperts.experts.map { it.id }.toSet() }
     val builtinTeamIds = remember { BuiltinExperts.teams.map { it.id }.toSet() }
@@ -153,6 +148,11 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             LargeFlexibleTopAppBar(
                 title = { Text("专家") },
                 navigationIcon = { BackButton() },
+                actions = {
+                    IconButton(onClick = { navController.navigate(me.rerere.rikkahub.Screen.SettingExpertMarket) }) {
+                        Icon(HugeIcons.ShoppingBag01, contentDescription = "技能市场")
+                    }
+                },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
             )
@@ -266,6 +266,15 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
                         supportingContent = { Text("补回被删掉的内置专家和专家团") },
                         leadingContent = { CardGroupIcon(HugeIcons.Refresh) },
                     )
+                    item(
+                        onClick = {
+                            showAddSheet = false
+                            navController.navigate(me.rerere.rikkahub.Screen.SettingExpertMarket)
+                        },
+                        headlineContent = { Text("技能市场") },
+                        supportingContent = { Text("搜索并安装专家技能，所有专家都能勾选") },
+                        leadingContent = { CardGroupIcon(HugeIcons.ShoppingBag01) },
+                    )
                 }
             }
         }
@@ -275,9 +284,13 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
         ExpertEditorDialog(
             initial = editingExpert ?: Expert(icon = DEFAULT_ICON_KEY),
             canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
-            availableSkills = skillNames,
-            expertSkills = expertSkillNames,
+            expertSkills = expertSkillInfos,
             providers = settings.providers,
+            onOpenMarket = {
+                creatingExpert = false
+                editingExpert = null
+                navController.navigate(me.rerere.rikkahub.Screen.SettingExpertMarket)
+            },
             onDismiss = {
                 creatingExpert = false
                 editingExpert = null
@@ -560,9 +573,9 @@ private fun IconPickerDialog(
 private fun ExpertEditorDialog(
     initial: Expert,
     canEditIcon: Boolean,
-    availableSkills: List<String>,
-    expertSkills: List<String>,
+    expertSkills: List<me.rerere.rikkahub.data.skills.ExpertSkillInfo>,
     providers: List<ProviderSetting>,
+    onOpenMarket: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Expert) -> Unit,
 ) {
@@ -618,7 +631,7 @@ private fun ExpertEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("名称（对话里 @ 它来强制派发）") },
+                    label = { Text("名称") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -687,42 +700,31 @@ private fun ExpertEditorDialog(
                     }
                 }
 
-                Text("专家技能（内置，只给专家用）", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "技能",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onOpenMarket) { Text("技能市场") }
+                }
                 if (expertSkills.isEmpty()) {
                     Text(
-                        text = "没有找到专家技能",
+                        text = "还没有安装技能，点「技能市场」搜索并安装；安装后所有专家都能勾选。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        expertSkills.forEach { skill ->
+                        expertSkills.forEach { info ->
                             FilterChipItem(
-                                selected = skill in skills,
-                                label = skill,
+                                selected = info.name in skills,
+                                label = info.displayName,
                                 onClick = {
-                                    skills = if (skill in skills) skills - skill else skills + skill
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Text("系统技能（可选）", style = MaterialTheme.typography.titleSmall)
-                if (availableSkills.isEmpty()) {
-                    Text(
-                        text = "还没有安装技能，可在「扩展 → 技能」里添加",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableSkills.forEach { skill ->
-                            FilterChipItem(
-                                selected = skill in skills,
-                                label = skill,
-                                onClick = {
-                                    skills = if (skill in skills) skills - skill else skills + skill
+                                    skills = if (info.name in skills) skills - info.name else skills + info.name
                                 },
                             )
                         }
