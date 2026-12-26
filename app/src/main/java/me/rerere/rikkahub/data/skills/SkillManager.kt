@@ -20,6 +20,9 @@ class SkillManager(
     companion object {
         private const val TAG = "SkillManager"
         private const val MARKET_META_FILE = ".market.json"
+
+        /** 技能包解压后的总大小上限，防止异常压缩包撑爆存储 */
+        private const val MAX_UNZIPPED_BYTES = 50L * 1024 * 1024
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -84,7 +87,9 @@ class SkillManager(
         withContext(Dispatchers.IO) {
             runCatching {
                 val root = getExpertSkillsDir()
-                val temp = root.resolve(".install-${System.currentTimeMillis()}.tmp")
+                val stamp = System.currentTimeMillis()
+                val temp = root.resolve(".install-$stamp.tmp")
+                val staging = root.resolve(".staging-$stamp.tmp")
                 temp.mkdirs()
                 try {
                     unzipSafely(zipBytes, temp)
@@ -100,12 +105,11 @@ class SkillManager(
                     val name = SkillValidator.validate(skillMd).getOrThrow()
 
                     val target = SkillPaths.resolveSkillDir(root, name) ?: error("技能名不合法：$name")
-                    val staging = root.resolve(".staging-$name-${System.currentTimeMillis()}.tmp")
                     skillDir.copyRecursively(staging, overwrite = true)
                     staging.resolve(MARKET_META_FILE).writeText(json.encodeToString(meta))
                     // 替换旧版本
                     if (target.exists()) {
-                        val backup = root.resolve(".backup-$name-${System.currentTimeMillis()}.tmp")
+                        val backup = root.resolve(".backup-$stamp.tmp")
                         target.renameTo(backup)
                         if (staging.renameTo(target)) {
                             backup.deleteRecursively()
@@ -120,6 +124,8 @@ class SkillManager(
                     name
                 } finally {
                     temp.deleteRecursively()
+                    // 安装失败时清理半成品，成功时 staging 已被 rename 走
+                    staging.deleteRecursively()
                 }
             }
         }
@@ -133,6 +139,7 @@ class SkillManager(
     }
 
     private fun unzipSafely(bytes: ByteArray, targetDir: File) {
+        var totalBytes = 0L
         java.util.zip.ZipInputStream(bytes.inputStream().buffered()).use { zip ->
             val canonicalRoot = targetDir.canonicalFile
             while (true) {
@@ -147,7 +154,17 @@ class SkillManager(
                     out.mkdirs()
                 } else {
                     out.parentFile?.mkdirs()
-                    out.outputStream().use { zip.copyTo(it) }
+                    out.outputStream().use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read < 0) break
+                            totalBytes += read
+                            // 解压后总量限制，防止异常压缩包把存储撑爆
+                            if (totalBytes > MAX_UNZIPPED_BYTES) error("技能包解压后过大（超过 50MB）")
+                            output.write(buffer, 0, read)
+                        }
+                    }
                 }
                 zip.closeEntry()
             }

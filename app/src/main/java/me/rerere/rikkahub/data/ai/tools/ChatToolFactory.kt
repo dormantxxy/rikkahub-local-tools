@@ -128,7 +128,8 @@ class ChatToolFactory(
                 addAll(
                     createSkillTools(
                         enabledSkills = assistant.enabledSkills,
-                        allSkills = skillManager.listSkills() + extraSkills,
+                        // 专家子代理传了 extraSkills：同名时专家技能优先（主对话 extraSkills 为空，不受影响）
+                        allSkills = (extraSkills + skillManager.listSkills()).distinctBy { it.name },
                     )
                 )
             }

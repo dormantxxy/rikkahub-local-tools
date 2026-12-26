@@ -51,6 +51,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
@@ -89,6 +90,8 @@ fun SettingExpertMarketPage() {
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<SkillMarket.Detail?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
+    // 详情请求序号：关上弹窗后迟到的响应作废，不会把弹窗又顶出来
+    var detailRequest by remember { mutableStateOf(0) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -108,14 +111,20 @@ fun SettingExpertMarketPage() {
         if (query.isNotEmpty()) delay(300)
         loading = true
         error = null
-        runCatching { market.search(query = query.trim(), category = category) }
-            .onSuccess { page ->
-                marketItems = page.items
-                total = page.total
-                nextCursor = page.nextCursor
-            }
-            .onFailure { error = it.message ?: "加载失败" }
-        loading = false
+        try {
+            val page = market.search(query = query.trim(), category = category)
+            marketItems = page.items
+            total = page.total
+            nextCursor = page.nextCursor
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 搜索词/分类变了会取消上一次请求，这不是错误，交给新协程继续
+            throw e
+        } catch (e: Throwable) {
+            error = e.message ?: "加载失败"
+        } finally {
+            // 被取消时不要改 loading，新协程会接管
+            if (isActive) loading = false
+        }
     }
 
     fun loadMore() {
@@ -125,7 +134,8 @@ fun SettingExpertMarketPage() {
         scope.launch {
             runCatching { market.search(query = query.trim(), category = category, cursor = cursor) }
                 .onSuccess { page ->
-                    marketItems = marketItems + page.items
+                    // 按 id 去重：重复 key 会让列表崩
+                    marketItems = (marketItems + page.items).distinctBy { it.id }
                     nextCursor = page.nextCursor
                 }
                 .onFailure { message = it.message ?: "加载更多失败" }
@@ -134,48 +144,16 @@ fun SettingExpertMarketPage() {
     }
 
     fun openDetail(item: SkillMarket.Item) {
+        val request = ++detailRequest
         detailLoading = true
         detail = null
         scope.launch {
-            runCatching { market.detail(item.id) }
+            val result = runCatching { market.detail(item.id) }
+            if (request != detailRequest) return@launch
+            result
                 .onSuccess { detail = it }
                 .onFailure { message = it.message ?: "详情加载失败" }
             detailLoading = false
-        }
-    }
-
-    fun install(item: SkillMarket.Item) {
-        if (busyId != null) return
-        busyId = item.id
-        scope.launch {
-            val result = runCatching {
-                val bytes = market.download(item.id)
-                skillManager.installExpertSkill(
-                    zipBytes = bytes,
-                    meta = ExpertSkillMarketMeta(
-                        id = item.id,
-                        name = item.name.text(),
-                        description = item.description.text(),
-                        domain = item.domain,
-                    ),
-                ).getOrThrow()
-            }
-            message = result.fold(
-                onSuccess = { "已安装：${item.name.text()}" },
-                onFailure = { "安装失败：${it.message ?: "未知错误"}" },
-            )
-            busyId = null
-        }
-    }
-
-    fun uninstall(item: SkillMarket.Item) {
-        if (busyId != null) return
-        val name = installedNameByMarketId[item.id] ?: return
-        busyId = item.id
-        scope.launch {
-            val ok = skillManager.uninstallExpertSkill(name)
-            message = if (ok) "已卸载：${item.name.text()}" else "卸载失败"
-            busyId = null
         }
     }
 
@@ -199,7 +177,11 @@ fun SettingExpertMarketPage() {
             item(key = "search") {
                 TextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = {
+                        query = it
+                        // 搜索时自动回到市场列表，否则停在「已安装」页签看不到搜索结果
+                        if (onlyInstalled) onlyInstalled = false
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("搜索技能") },
                     leadingIcon = { Icon(HugeIcons.Search01, contentDescription = null) },
@@ -244,8 +226,11 @@ fun SettingExpertMarketPage() {
                     }
                     items(categories.filter { it.count > 0 }, key = { it.id }) { cat ->
                         FilterChip(
-                            selected = category == cat.id,
-                            onClick = { category = if (category == cat.id) null else cat.id },
+                            selected = !onlyInstalled && category == cat.id,
+                            onClick = {
+                                onlyInstalled = false
+                                category = if (category == cat.id) null else cat.id
+                            },
                             label = { Text(cat.id.removePrefix("skillhub:")) },
                             shape = RoundedCornerShape(50),
                         )
@@ -368,7 +353,11 @@ fun SettingExpertMarketPage() {
     val currentDetail = detail
     if (currentDetail != null || detailLoading) {
         ModalBottomSheet(
-            onDismissRequest = { detail = null; detailLoading = false },
+            onDismissRequest = {
+                detailRequest++
+                detail = null
+                detailLoading = false
+            },
             sheetState = rememberBottomSheetState(
                 initialValue = SheetValue.Hidden,
                 enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),

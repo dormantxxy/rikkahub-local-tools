@@ -220,9 +220,24 @@ class ChatRequestFactory(
             stream = false,
             retry = settings.retryPolicy(),
         )
+        // 专家没写提示词时给一个最小角色说明；不要拿主对话助手的提示词，里面是编排者的规则
+        val expertSystemPrompt = expert.systemPrompt.ifBlank {
+            buildString {
+                append("你是「").append(expert.name.ifBlank { "专家" }).append("」")
+                if (expert.description.isNotBlank()) append("：").append(expert.description)
+                append("。直接完成派发给你的任务，给出清晰、可执行的结论。")
+            }
+        }
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
-                val system = expert.systemPrompt.ifBlank { context.assistant.systemPrompt }
+                val system = buildString {
+                    append(expertSystemPrompt)
+                    // 工具的系统提示词要一起给（比如技能清单），否则专家不知道能用哪些技能
+                    tools.forEach { tool ->
+                        appendLine()
+                        append(tool.systemPrompt(expertModel, messages))
+                    }
+                }
                 val requestMessages = buildList {
                     if (system.isNotBlank()) add(UIMessage.system(prompt = system).copy(isSynthetic = true))
                     addAll(messages)
@@ -514,6 +529,10 @@ internal fun backgroundTextGenerationParams(
 internal fun Settings.retryPolicy() =
     if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
 
+/** 专家名/描述写进提示词前转义 XML 标记，避免自定义名字里带 < > 破坏清单结构 */
+private fun String.escapePromptText(): String =
+    replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
 /**
  * 编排者看到的专家清单与派发规则（对齐 WorkBuddy 的提示词）。
  *
@@ -534,9 +553,9 @@ internal fun buildExpertDispatchPrompt(
         appendLine("可用专家：")
         experts.forEach { expert ->
             appendLine("- expert_id: ${expert.id}")
-            appendLine("  name: ${expert.name}")
+            appendLine("  name: ${expert.name.escapePromptText()}")
             if (expert.description.isNotBlank()) {
-                appendLine("  description: ${expert.description}")
+                appendLine("  description: ${expert.description.escapePromptText()}")
             }
         }
         append("</available_experts>")
@@ -544,9 +563,10 @@ internal fun buildExpertDispatchPrompt(
         teams.forEach { team ->
             val members = team.expertIds.mapNotNull { expertById[it] }.distinctBy { it.id }
             if (members.isEmpty()) return@forEach
+            val teamNameAttr = team.name.escapePromptText().replace("\"", "&quot;")
             appendLine()
             appendLine()
-            appendLine("<expert_team name=\"${team.name.replace("&", "&amp;").replace("\"", "&quot;")}\">")
+            appendLine("<expert_team name=\"$teamNameAttr\">")
             if (team.leadPrompt.isNotBlank()) {
                 appendLine("你是这个团队的主理人，按下面的团队流程工作：")
                 appendLine("<team_sop>")
@@ -558,9 +578,9 @@ internal fun buildExpertDispatchPrompt(
             appendLine("团队成员：")
             members.forEach { expert ->
                 appendLine("- expert_id: ${expert.id}")
-                appendLine("  name: ${expert.name}")
+                appendLine("  name: ${expert.name.escapePromptText()}")
                 if (expert.description.isNotBlank()) {
-                    appendLine("  description: ${expert.description}")
+                    appendLine("  description: ${expert.description.escapePromptText()}")
                 }
             }
             appendLine("团队规则：")

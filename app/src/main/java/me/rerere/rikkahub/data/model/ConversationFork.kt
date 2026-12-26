@@ -42,6 +42,9 @@ internal fun Conversation.fork(
         customSystemPrompt = customSystemPrompt,
         modeInjectionIds = modeInjectionIds,
         lorebookIds = lorebookIds,
+        // 分叉继续时保留已召唤的专家与专家团，和提示词注入、工作目录一样属于会话配置
+        expertIds = expertIds,
+        expertTeamIds = expertTeamIds,
         config = config,
         workspaceCwd = workspaceCwd,
         folderId = folderId,

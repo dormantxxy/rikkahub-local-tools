@@ -49,7 +49,6 @@ import me.rerere.hugeicons.stroke.TestTube01
 import me.rerere.hugeicons.stroke.Translate
 import me.rerere.hugeicons.stroke.UserCircle
 import me.rerere.hugeicons.stroke.UserMultiple
-import kotlin.math.abs
 
 /**
  * 专家 / 专家团可选的图标：存的是 [ExpertIconOption.key]，显示时再映射成矢量图。
@@ -111,7 +110,7 @@ fun expertIconVector(key: String): ImageVector =
 
 /** 同一个 key 永远同一个颜色，专家在列表、chip、工具结果里颜色一致 */
 fun expertIconColor(key: String): Color =
-    EXPERT_ICON_COLORS[abs(key.hashCode()) % EXPERT_ICON_COLORS.size]
+    EXPERT_ICON_COLORS[(key.hashCode() and Int.MAX_VALUE) % EXPERT_ICON_COLORS.size]
 
 /**
  * 圆形彩色底 + 线性图标，专家 / 专家团统一用这个头像。

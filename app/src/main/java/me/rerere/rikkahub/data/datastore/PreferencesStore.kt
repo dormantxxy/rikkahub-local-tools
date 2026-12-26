@@ -43,6 +43,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.fillBuiltinExpertIcons
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
+import me.rerere.rikkahub.data.model.syncBuiltinTeamLeadPrompts
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -250,6 +251,9 @@ class SettingsStore internal constructor(
                 runCatching { update { it.seedBuiltinExperts() } }
                     .onFailure { Log.e(TAG, "Failed to seed builtin experts", it) }
             }
+            // 内置专家团升级：老版本写入的内置团补上团队流程（只补空缺，不覆盖用户改过的）
+            runCatching { update { it.syncBuiltinTeamLeadPrompts() } }
+                .onFailure { Log.e(TAG, "Failed to sync builtin team prompts", it) }
         }
     }
 

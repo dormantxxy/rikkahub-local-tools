@@ -66,16 +66,27 @@ fun buildExpertDispatchTool(
             )
 
             else -> {
-                val text = runExpert(expert, message).take(MAX_EXPERT_RESULT_CHARS)
+                val raw = runExpert(expert, message).trim()
+                val text = if (raw.length > MAX_EXPERT_RESULT_CHARS) {
+                    raw.take(MAX_EXPERT_RESULT_CHARS) + "\n…（结果过长，已截断）"
+                } else {
+                    raw
+                }
                 listOf(
                     UIMessagePart.Text(
                         buildString {
                             append("<expert_result expert_id=\"")
                             append(expert.id)
                             append("\" name=\"")
-                            append(expert.name.replace("&", "&amp;").replace("\"", "&quot;"))
+                            append(
+                                expert.name
+                                    .replace("&", "&amp;")
+                                    .replace("\"", "&quot;")
+                                    .replace("<", "&lt;")
+                                    .replace(">", "&gt;")
+                            )
                             append("\">\n")
-                            append(text.trim())
+                            append(text.ifBlank { "（专家没有返回文本结果）" })
                             append("\n</expert_result>")
                         }
                     )

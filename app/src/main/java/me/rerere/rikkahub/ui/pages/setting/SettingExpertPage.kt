@@ -68,6 +68,7 @@ import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
+import me.rerere.rikkahub.data.model.syncBuiltinTeamLeadPrompts
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.ui.components.ai.EXPERT_ICON_OPTIONS
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
@@ -258,7 +259,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
                     item(
                         onClick = {
                             showAddSheet = false
-                            vm.updateSettings { it.seedBuiltinExperts() }
+                            vm.updateSettings { it.seedBuiltinExperts().syncBuiltinTeamLeadPrompts() }
                         },
                         headlineContent = { Text("恢复内置专家") },
                         supportingContent = { Text("补回被删掉的内置专家和专家团") },
@@ -281,6 +282,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     if (creatingExpert || editingExpert != null) {
         ExpertEditorDialog(
             initial = editingExpert ?: Expert(icon = DEFAULT_ICON_KEY),
+            isNew = editingExpert == null,
             canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
             expertSkills = expertSkillInfos,
             providers = settings.providers,
@@ -313,6 +315,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     if (creatingTeam || editingTeam != null) {
         TeamEditorDialog(
             initial = editingTeam ?: ExpertTeam(icon = DEFAULT_ICON_KEY),
+            isNew = editingTeam == null,
             canEditIcon = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
             experts = experts,
             onDismiss = {
@@ -571,6 +574,7 @@ private fun IconPickerDialog(
 @Composable
 private fun ExpertEditorDialog(
     initial: Expert,
+    isNew: Boolean,
     canEditIcon: Boolean,
     expertSkills: List<me.rerere.rikkahub.data.skills.ExpertSkillInfo>,
     providers: List<ProviderSetting>,
@@ -597,7 +601,7 @@ private fun ExpertEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial.name.isBlank()) "新建专家" else "编辑专家") },
+        title = { Text(if (isNew) "新建专家" else "编辑专家") },
         text = {
             Column(
                 modifier = Modifier
@@ -808,6 +812,7 @@ private fun ToggleRow(
 @Composable
 private fun TeamEditorDialog(
     initial: ExpertTeam,
+    isNew: Boolean,
     canEditIcon: Boolean,
     experts: List<Expert>,
     onDismiss: () -> Unit,
@@ -822,7 +827,7 @@ private fun TeamEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial.name.isBlank()) "新建专家团" else "编辑专家团") },
+        title = { Text(if (isNew) "新建专家团" else "编辑专家团") },
         text = {
             Column(
                 modifier = Modifier

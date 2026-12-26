@@ -131,7 +131,9 @@ class SkillMarket(private val client: OkHttpClient) {
     }
 
     private fun trpc(procedure: String, inputJson: String): JsonElement {
-        val url = "$BASE/api/trpc/$procedure?input=${URLEncoder.encode(inputJson, "UTF-8")}"
+        // 空格按 %20 编码，不依赖服务端把 + 当空格解析
+        val encoded = URLEncoder.encode(inputJson, "UTF-8").replace("+", "%20")
+        val url = "$BASE/api/trpc/$procedure?input=$encoded"
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
