@@ -476,6 +476,13 @@ class ChatVM(
         }
     }
 
+    /** 开关当前对话的「AI 生成专家」：开启后才把创建专家/专家团的工具暴露给模型 */
+    fun updateExpertCreator(enabled: Boolean) {
+        viewModelScope.launch {
+            chatService.updateExpertCreator(_conversationId, enabled)
+        }
+    }
+
     /** 在召唤面板里直接给专家换模型；null 表示跟随当前会话模型 */
     fun updateExpertModel(expertId: Uuid, modelId: Uuid?) {
         updateSettings { s ->

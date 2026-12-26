@@ -35,6 +35,9 @@ data class ConversationEntity(
     // 只召唤了一位专家时：true 表示直接由该专家回复（单专家模式），false 表示交给主模型用 send_message 派发
     @ColumnInfo("expert_direct", defaultValue = "0")
     val expertDirect: Boolean = false,
+    // 点了「AI 生成」后为 true：给模型暴露专家/专家团创建工具
+    @ColumnInfo("expert_creator", defaultValue = "0")
+    val expertCreator: Boolean = false,
     @ColumnInfo("workspace_cwd", defaultValue = "")
     val workspaceCwd: String = "",
     @ColumnInfo("folder_id", defaultValue = "")

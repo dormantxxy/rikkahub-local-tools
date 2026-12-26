@@ -35,6 +35,8 @@ data class Conversation(
     val expertTeamIds: List<Uuid> = emptyList(),
     /** 只召唤了一位专家（没有召唤团）时：true = 直接跟这位专家聊，false = 交给主模型派发 */
     val expertDirect: Boolean = false,
+    /** 用户点了「AI 生成」后为 true：给模型暴露专家/专家团创建工具，未开启时绝不暴露 */
+    val expertCreator: Boolean = false,
     // 会话开始后固定的配置，null 表示尚未开始、跟随助手
     val config: ConversationConfig? = null,
     // Absolute path inside the workspace rootfs

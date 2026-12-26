@@ -743,7 +743,13 @@ class ChatService(
             // 中途压缩把检查点插在回复之后；重新生成较早的消息时后面还有别的节点，不压缩
             val canCompress = regenerateNodeId == null || conversation.messageNodes.lastOrNull()?.id == regenerateNodeId
 
-            val turn = requestFactory.createContext(settings, conversation)
+            val baseTurn = requestFactory.createContext(settings, conversation)
+            // 只有会话开了「AI 生成」才把专家/专家团创建工具交给模型
+            val turn = if (baseTurn.expertCreator) {
+                baseTurn.copy(tools = baseTurn.tools + buildExpertCreatorTools(settingsStore))
+            } else {
+                baseTurn
+            }
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
@@ -1320,6 +1326,15 @@ class ChatService(
             conversationId = conversationId,
             transform = { it.copy(expertIds = expertIds, expertTeamIds = expertTeamIds, expertDirect = normalizedDirect) },
             persist = { conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds, normalizedDirect) },
+        )
+    }
+
+    /** 开关当前会话的「AI 生成专家」工具（会话级，持久化） */
+    suspend fun updateExpertCreator(conversationId: Uuid, enabled: Boolean) {
+        updateColumn(
+            conversationId = conversationId,
+            transform = { it.copy(expertCreator = enabled) },
+            persist = { conversationRepo.updateExpertCreator(conversationId, enabled) },
         )
     }
 

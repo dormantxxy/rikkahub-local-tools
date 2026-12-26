@@ -8,10 +8,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -19,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,10 +77,11 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
 
 /**
- * 技能市场（skills.cherryin.ai）：左边逛市场，右边看已安装。
+ * 技能市场（skills.cherryin.ai）：左右滑动两页，左页逛市场，右页已安装。
  *
- * 支持按名称/作者/标签搜索、分类、只看支持移动端、只看企业版、排序（最热/最新/名称），
- * 详情里看 SKILL.md 预览与安装进度。安装的技能放在专家专用技能目录，所有专家都能在编辑页勾选。
+ * 顶部没有切换按钮，直接左右滑；两页各有全宽布局。市场页支持按名称/作者/标签搜索、分类、
+ * 只看支持移动端、只看企业版、排序（最热/最新/名称），详情里看 SKILL.md 预览与安装环形进度；
+ * 已安装页点卡片预览本地 SKILL.md，也可卸载。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -88,6 +90,7 @@ fun SettingExpertMarketPage() {
     val skillManager: SkillManager = koinInject()
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
 
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf<String?>(null) }
@@ -108,9 +111,11 @@ fun SettingExpertMarketPage() {
     var detailRequest by remember { mutableStateOf(0) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    // 安装进度：0..1（下载阶段；未知总长时为 null 用不定进度）
+    // 安装进度：0..1（总长未知时为 null，用旋转空心圆）
     var downloadFraction by remember { mutableStateOf<Float?>(null) }
     var installStage by remember { mutableStateOf<String?>(null) }
+    // 已安装页点开预览的本地技能
+    var previewInstalled by remember { mutableStateOf<ExpertSkillInfo?>(null) }
 
     val installedVersion by skillManager.expertSkillsVersion.collectAsState()
     val installedInfos = remember(installedVersion) { skillManager.listExpertSkillInfos() }
@@ -197,7 +202,7 @@ fun SettingExpertMarketPage() {
         if (busyId != null) return
         busyId = item.id
         downloadFraction = 0f
-        installStage = "下载中"
+        installStage = "下载中…"
         scope.launch {
             val result = runCatching {
                 val bytes = market.download(item.id) { loaded, totalBytes ->
@@ -206,9 +211,6 @@ fun SettingExpertMarketPage() {
                             (loaded.toFloat() / totalBytes).coerceIn(0f, 1f)
                         } else {
                             null
-                        }
-                        if (totalBytes > 0) {
-                            installStage = "下载中 ${(loaded * 100L / totalBytes).coerceIn(0L, 100L)}%"
                         }
                     }
                 }
@@ -263,84 +265,15 @@ fun SettingExpertMarketPage() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 12.dp)
                 .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜索名称 / 作者 / 标签") },
-                leadingIcon = { Icon(HugeIcons.Search01, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(HugeIcons.Cancel01, contentDescription = "清空")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
-            )
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "all") {
-                    FilterChip(
-                        selected = category == null,
-                        onClick = { category = null },
-                        label = { Text("全部") },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
-                items(categories.filter { it.count > 0 }, key = { it.id }) { cat ->
-                    FilterChip(
-                        selected = category == cat.id,
-                        onClick = { category = if (category == cat.id) null else cat.id },
-                        label = { Text(SkillMarket.categoryLabel(cat.id)) },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
-            }
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item(key = "mobile") {
-                    FilterChip(
-                        selected = mobileOnly,
-                        onClick = { mobileOnly = !mobileOnly },
-                        label = { Text("支持移动端") },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
-                item(key = "enterprise") {
-                    FilterChip(
-                        selected = enterpriseOnly,
-                        onClick = { enterpriseOnly = !enterpriseOnly },
-                        label = { Text("企业版") },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
-                items(listOf(SkillMarket.Sort.POPULAR, SkillMarket.Sort.NEWEST, SkillMarket.Sort.NAME), key = { it.api }) { s ->
-                    FilterChip(
-                        selected = sort == s,
-                        onClick = { sort = s },
-                        label = { Text(s.label) },
-                        shape = RoundedCornerShape(50),
-                    )
-                }
-            }
-
             message?.let { text ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -356,76 +289,189 @@ fun SettingExpertMarketPage() {
                 }
             }
 
+            // 顶部不放开切换按钮，只放两个不可点的圆点表示当前页
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 左列：市场列表
-                Column(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                    Text(
-                        text = if (loading) "搜索中…" else "共 $total 个技能",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp),
+                repeat(2) { index ->
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (pagerState.currentPage == index) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
                     )
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                if (page == 0) {
+                    // 第 1 页：市场
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (error != null) {
-                            item(key = "error") {
-                                EmptyCard("加载失败：${error}\n检查网络后再试一次。")
+                        TextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("搜索名称 / 作者 / 标签") },
+                            leadingIcon = { Icon(HugeIcons.Search01, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(HugeIcons.Cancel01, contentDescription = "清空")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = CircleShape,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                        )
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "all") {
+                                FilterChip(
+                                    selected = category == null,
+                                    onClick = { category = null },
+                                    label = { Text("全部") },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
+                            items(categories.filter { it.count > 0 }, key = { it.id }) { cat ->
+                                FilterChip(
+                                    selected = category == cat.id,
+                                    onClick = { category = if (category == cat.id) null else cat.id },
+                                    label = { Text(SkillMarket.categoryLabel(cat.id)) },
+                                    shape = RoundedCornerShape(50),
+                                )
                             }
                         }
-                        items(marketItems, key = { it.id }) { item ->
-                            MarketCard(
-                                item = item,
-                                installed = item.id in installedIds,
-                                busy = busyId == item.id,
-                                progress = downloadFraction,
-                                stage = installStage,
-                                onClick = { openDetail(item) },
-                            )
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "mobile") {
+                                FilterChip(
+                                    selected = mobileOnly,
+                                    onClick = { mobileOnly = !mobileOnly },
+                                    label = { Text("支持移动端") },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
+                            item(key = "enterprise") {
+                                FilterChip(
+                                    selected = enterpriseOnly,
+                                    onClick = { enterpriseOnly = !enterpriseOnly },
+                                    label = { Text("企业版") },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
+                            items(
+                                listOf(SkillMarket.Sort.POPULAR, SkillMarket.Sort.NEWEST, SkillMarket.Sort.NAME),
+                                key = { it.api },
+                            ) { s ->
+                                FilterChip(
+                                    selected = sort == s,
+                                    onClick = { sort = s },
+                                    label = { Text(s.label) },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
                         }
-                        if (nextCursor != null) {
-                            item(key = "more") {
-                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    if (loadingMore) {
-                                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                    } else {
-                                        OutlinedButton(onClick = { loadMore() }) { Text("加载更多") }
+
+                        Text(
+                            text = if (loading) "搜索中…" else "共 $total 个技能",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            if (error != null) {
+                                item(key = "error") {
+                                    EmptyCard("加载失败：${error}\n检查网络后再试一次。")
+                                }
+                            }
+                            items(marketItems, key = { it.id }) { item ->
+                                MarketCard(
+                                    item = item,
+                                    installed = item.id in installedIds,
+                                    busy = busyId == item.id,
+                                    progress = downloadFraction,
+                                    stage = installStage,
+                                    onClick = { openDetail(item) },
+                                )
+                            }
+                            if (nextCursor != null) {
+                                item(key = "more") {
+                                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                        } else {
+                                            OutlinedButton(onClick = { loadMore() }) { Text("加载更多") }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-
-                // 右列：已安装
-                Column(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
-                    Text(
-                        text = "已安装 ${installedInfos.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
+                } else {
+                    // 第 2 页：已安装
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (installedInfos.isEmpty()) {
-                            item(key = "installed_empty") { EmptyCard("还没有安装技能") }
-                        }
-                        items(installedInfos, key = { it.name }) { info ->
-                            InstalledCard(
-                                info = info,
-                                busy = busyId == "skill:${info.name}",
-                                onUninstall = { uninstallByName(info.name, info.displayName) },
-                            )
+                        Text(
+                            text = "已安装 ${installedInfos.size} 个技能",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            if (installedInfos.isEmpty()) {
+                                item(key = "installed_empty") {
+                                    EmptyCard("还没有安装技能，右滑回市场逛一逛")
+                                }
+                            }
+                            items(installedInfos, key = { it.name }) { info ->
+                                InstalledCard(
+                                    info = info,
+                                    busy = busyId == "skill:${info.name}",
+                                    onClick = { previewInstalled = info },
+                                    onUninstall = { uninstallByName(info.name, info.displayName) },
+                                )
+                            }
                         }
                     }
                 }
@@ -517,12 +563,15 @@ fun SettingExpertMarketPage() {
                         )
                     }
                     if (busy && installStage != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            InstallProgress(fraction = downloadFraction)
                             Text(
                                 text = installStage ?: "安装中…",
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                            ProgressBar(fraction = downloadFraction)
                         }
                     } else {
                         Row(
@@ -566,6 +615,71 @@ fun SettingExpertMarketPage() {
             }
         }
     }
+
+    // 已安装技能预览：本地读 SKILL.md，离线也能看
+    previewInstalled?.let { info ->
+        var skillMd by remember(info.name) { mutableStateOf("") }
+        LaunchedEffect(info.name) {
+            skillMd = withContext(Dispatchers.IO) { skillManager.readExpertSkillMd(info.name) }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { previewInstalled = null },
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val busy = busyId == "skill:${info.name}"
+                Text(
+                    text = info.displayName,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                if (info.domain.isNotBlank()) {
+                    BadgeText(SkillMarket.domainLabel(info.domain), MaterialTheme.colorScheme.outline)
+                }
+                if (info.description.isNotBlank()) {
+                    Text(
+                        text = info.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                ) {
+                    Text(
+                        text = skillMd.ifBlank { "（没有 SKILL.md 内容）" },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        enabled = busyId == null,
+                        onClick = { uninstallByName(info.name, info.displayName) },
+                    ) { Text(if (busy) "卸载中…" else "卸载") }
+                    TextButton(onClick = { previewInstalled = null }) { Text("关闭") }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -599,24 +713,20 @@ private fun BadgeText(text: String, color: Color) {
     }
 }
 
+/** 安装进度：旋转空心圆（有进度时是环形进度，总长未知时转圈），不显示百分比 */
 @Composable
-private fun ProgressBar(fraction: Float?, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        val f = fraction
-        if (f != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(f.coerceIn(0f, 1f))
-                    .height(6.dp)
-                    .background(MaterialTheme.colorScheme.primary),
-            )
-        }
+private fun InstallProgress(fraction: Float?, modifier: Modifier = Modifier) {
+    if (fraction != null) {
+        CircularProgressIndicator(
+            progress = { fraction.coerceIn(0f, 1f) },
+            modifier = modifier.size(20.dp),
+            strokeWidth = 2.dp,
+        )
+    } else {
+        CircularProgressIndicator(
+            modifier = modifier.size(20.dp),
+            strokeWidth = 2.dp,
+        )
     }
 }
 
@@ -636,44 +746,49 @@ private fun MarketCard(
         color = CustomColors.listItemColors.containerColor,
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = item.name.text().ifBlank { item.id },
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = item.description.text(),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             if (item.isCurated || item.supportsMobile || item.isEnterprise) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (item.isCurated) MiniBadge("精选", MaterialTheme.colorScheme.tertiary)
-                    if (item.supportsMobile) MiniBadge("移动端", MaterialTheme.colorScheme.primary)
+                    if (item.supportsMobile) MiniBadge("支持移动端", MaterialTheme.colorScheme.primary)
                     if (item.isEnterprise) MiniBadge("企业版", MaterialTheme.colorScheme.secondary)
                 }
             }
             Text(
                 text = buildString {
                     if (item.domain.isNotBlank()) append(SkillMarket.domainLabel(item.domain)).append(" · ")
-                    append("${item.downloads} 次")
+                    append("${item.downloads} 次使用")
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
             )
             if (busy && stage != null) {
-                Text(
-                    text = stage ?: "安装中…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                ProgressBar(fraction = progress)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    InstallProgress(fraction = progress)
+                    Text(
+                        text = stage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             } else if (installed) {
                 Text(
                     text = "已安装",
@@ -699,44 +814,52 @@ private fun MiniBadge(text: String, color: Color) {
 private fun InstalledCard(
     info: ExpertSkillInfo,
     busy: Boolean,
+    onClick: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = CustomColors.listItemColors.containerColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = info.displayName,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (info.description.isNotBlank()) {
                 Text(
                     text = info.description,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (info.domain.isNotBlank()) {
-                Text(
-                    text = SkillMarket.domainLabel(info.domain),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                    if (info.domain.isNotBlank()) {
+                        Text(
+                            text = SkillMarket.domainLabel(info.domain),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                    enabled = !busy,
+                    onClick = onUninstall,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text(if (busy) "卸载中…" else "卸载") }
             }
-            TextButton(
-                enabled = !busy,
-                onClick = onUninstall,
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-            ) { Text(if (busy) "卸载中…" else "卸载") }
         }
     }
 }

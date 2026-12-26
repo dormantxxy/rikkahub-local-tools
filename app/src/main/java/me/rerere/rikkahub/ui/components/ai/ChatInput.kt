@@ -99,6 +99,12 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getQuickMessagesOfAssistant
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.BuiltinExperts
+import me.rerere.rikkahub.data.model.Expert
+import me.rerere.rikkahub.data.model.ExpertTeam
+import me.rerere.rikkahub.data.skills.SkillManager
+import me.rerere.rikkahub.ui.pages.setting.ExpertEditorDialog
+import me.rerere.rikkahub.ui.pages.setting.TeamEditorDialog
 import me.rerere.rikkahub.data.model.QuickMessage
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.service.QueuedMessage
@@ -151,7 +157,11 @@ fun ChatInput(
     summonedTeamIds: List<Uuid> = emptyList(),
     // 只召唤了一位专家时的直接对话模式（true = 直接跟专家聊，false = 交给主模型派发）
     expertDirect: Boolean = false,
+    // 会话开启了「AI 生成专家」：模型可用 create_expert / create_expert_team 创建
+    expertCreator: Boolean = false,
     onUpdateExperts: (List<Uuid>, List<Uuid>, Boolean) -> Unit = { _, _, _ -> },
+    onUpdateExpertCreator: (Boolean) -> Unit = {},
+    onUpdateSettings: ((Settings) -> Settings) -> Unit = {},
     onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),
@@ -201,6 +211,13 @@ fun ChatInput(
     val asr = LocalASRState.current
     val asrState by asr.state.collectAsState()
     var showExpertPicker by remember { mutableStateOf(false) }
+    var editingExpert by remember { mutableStateOf<Expert?>(null) }
+    var editingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
+    val skillManager: SkillManager = koinInject()
+    val skillVersion by skillManager.expertSkillsVersion.collectAsState()
+    val expertSkills = remember(skillVersion) { skillManager.listExpertSkillInfos() }
+    val builtinExpertIds = remember { BuiltinExperts.experts.map { it.id }.toSet() }
+    val builtinTeamIds = remember { BuiltinExperts.teams.map { it.id }.toSet() }
     val summonedExperts = remember(experts, summonedExpertIds) {
         summonedExpertIds.mapNotNull { id -> experts.firstOrNull { it.id == id } }
     }
@@ -268,15 +285,24 @@ fun ChatInput(
                 displaySetting = settings.displaySetting,
             )
             // 已召唤的专家 / 专家团：彩色 chip 一行，点 chip 打开面板增减，点 × 移除
-            if (summonedExperts.isNotEmpty() || summonedTeams.isNotEmpty()) {
+            if (summonedExperts.isNotEmpty() || summonedTeams.isNotEmpty() || expertCreator) {
                 ExpertChipsRow(
                     summonedExperts = summonedExperts,
                     summonedTeams = summonedTeams,
                     onOpenPicker = { showExpertPicker = true },
-                    onRemoveExpert = { id -> onUpdateExperts(summonedExpertIds - id, summonedTeamIds, expertDirect) },
-                    onRemoveTeam = { id -> onUpdateExperts(summonedExpertIds, summonedTeamIds - id, expertDirect) },
+                    onRemoveExpert = { id ->
+                        // 删到只剩一位专家时默认直接聊；删成 0 位或多位时按派发
+                        val ids = summonedExpertIds - id
+                        onUpdateExperts(ids, summonedTeamIds, ids.size == 1 && summonedTeamIds.isEmpty())
+                    },
+                    onRemoveTeam = { id ->
+                        val teams = summonedTeamIds - id
+                        onUpdateExperts(summonedExpertIds, teams, summonedExpertIds.size == 1 && teams.isEmpty())
+                    },
                     directMode = if (summonedExperts.size == 1 && summonedTeams.isEmpty()) expertDirect else null,
                     onToggleDirect = { onUpdateExperts(summonedExpertIds, summonedTeamIds, !expertDirect) },
+                    aiCreatorEnabled = expertCreator,
+                    onDisableAiCreator = { onUpdateExpertCreator(false) },
                 )
             }
             Surface(
@@ -441,13 +467,69 @@ fun ChatInput(
             providers = settings.providers,
             selectedIds = summonedExpertIds,
             selectedTeamIds = summonedTeamIds,
-            selectedDirect = expertDirect,
-            onDismiss = { showExpertPicker = false },
-            onConfirm = { ids, teamIds, direct ->
+            expertCreator = expertCreator,
+            onEnableExpertCreator = {
                 showExpertPicker = false
+                onUpdateExpertCreator(true)
+            },
+            onDismiss = { showExpertPicker = false },
+            onConfirm = { ids, teamIds ->
+                showExpertPicker = false
+                val single = ids.size == 1 && teamIds.isEmpty()
+                // 还是原来那一位单专家：保留用户手动切的模式；新选/换/删成单专家：默认直接聊
+                val sameAsBefore = ids == summonedExpertIds && teamIds == summonedTeamIds &&
+                    summonedExpertIds.size == 1 && summonedTeamIds.isEmpty()
+                val direct = when {
+                    !single -> false
+                    sameAsBefore -> expertDirect
+                    else -> true
+                }
                 onUpdateExperts(ids, teamIds, direct)
             },
             onUpdateExpertModel = onUpdateExpertModel,
+            onEditExpert = {
+                showExpertPicker = false
+                editingExpert = it
+            },
+            onEditTeam = {
+                showExpertPicker = false
+                editingTeam = it
+            },
+        )
+    }
+
+    editingExpert?.let { expert ->
+        ExpertEditorDialog(
+            initial = expert,
+            isNew = false,
+            canEditIcon = expert.id !in builtinExpertIds,
+            canEditIdentity = expert.id !in builtinExpertIds,
+            expertSkills = expertSkills,
+            providers = settings.providers,
+            onDismiss = { editingExpert = null },
+            onSave = { updated ->
+                editingExpert = null
+                onUpdateSettings { s ->
+                    s.copy(experts = s.experts.map { if (it.id == updated.id) updated else it })
+                }
+            },
+        )
+    }
+
+    editingTeam?.let { team ->
+        TeamEditorDialog(
+            initial = team,
+            isNew = false,
+            canEditIcon = team.id !in builtinTeamIds,
+            canEditIdentity = team.id !in builtinTeamIds,
+            experts = experts,
+            onDismiss = { editingTeam = null },
+            onSave = { updated ->
+                editingTeam = null
+                onUpdateSettings { s ->
+                    s.copy(expertTeams = s.expertTeams.map { if (it.id == updated.id) updated else it })
+                }
+            },
         )
     }
 }

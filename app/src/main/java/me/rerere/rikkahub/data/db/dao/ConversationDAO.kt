@@ -129,6 +129,9 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET expert_ids = :expertIds, expert_team_ids = :expertTeamIds, expert_direct = :expertDirect WHERE id = :id")
     suspend fun updateExperts(id: String, expertIds: String, expertTeamIds: String, expertDirect: Boolean)
 
+    @Query("UPDATE conversationentity SET expert_creator = :expertCreator WHERE id = :id")
+    suspend fun updateExpertCreator(id: String, expertCreator: Boolean)
+
     @Query(
         "UPDATE conversationentity SET config = :config, mode_injection_ids = :modeInjectionIds, lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"
     )

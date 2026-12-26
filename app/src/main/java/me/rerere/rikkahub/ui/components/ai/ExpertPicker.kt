@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.ui.components.ai
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -30,6 +32,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -77,9 +80,12 @@ fun ExpertChipsRow(
     /** 恰好召唤一位专家时显示直接聊 / 模型派发切换；null 不显示 */
     directMode: Boolean? = null,
     onToggleDirect: () -> Unit = {},
+    /** 会话开了「AI 生成专家」时显示一个可关闭的 chip */
+    aiCreatorEnabled: Boolean = false,
+    onDisableAiCreator: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    if (summonedExperts.isEmpty() && summonedTeams.isEmpty()) return
+    if (summonedExperts.isEmpty() && summonedTeams.isEmpty() && !aiCreatorEnabled) return
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
@@ -105,19 +111,60 @@ fun ExpertChipsRow(
         }
         if (directMode != null) {
             item(key = "direct-mode") {
-                FilterChip(
-                    selected = directMode,
+                // 实色不透明，契合其它 chip 风格
+                Surface(
                     onClick = onToggleDirect,
-                    label = { Text(if (directMode) "直接聊" else "模型派发") },
-                    leadingIcon = {
+                    shape = RoundedCornerShape(50),
+                    color = if (directMode) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (directMode) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Icon(
                             imageVector = if (directMode) HugeIcons.UserCircle else HugeIcons.UserMultiple,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
-                    },
+                        Text(
+                            text = if (directMode) "直接聊" else "模型派发",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+        if (aiCreatorEnabled) {
+            item(key = "ai-creator") {
+                Surface(
+                    onClick = onDisableAiCreator,
                     shape = RoundedCornerShape(50),
-                )
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(text = "AI 生成", style = MaterialTheme.typography.labelLarge)
+                        Icon(
+                            imageVector = HugeIcons.Cancel01,
+                            contentDescription = "关闭 AI 生成",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -204,10 +251,13 @@ fun ExpertPickerSheet(
     providers: List<ProviderSetting>,
     selectedIds: List<Uuid>,
     selectedTeamIds: List<Uuid>,
-    selectedDirect: Boolean = false,
+    expertCreator: Boolean = false,
+    onEnableExpertCreator: () -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirm: (List<Uuid>, List<Uuid>, Boolean) -> Unit,
+    onConfirm: (List<Uuid>, List<Uuid>) -> Unit,
     onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
+    onEditExpert: (Expert) -> Unit = {},
+    onEditTeam: (ExpertTeam) -> Unit = {},
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -223,8 +273,6 @@ fun ExpertPickerSheet(
     var checkedTeams by remember {
         mutableStateOf(selectedTeamIds.toSet().filter { id -> teams.any { it.id == id } }.toSet())
     }
-    // 只有恰好选了一位专家、没选团时才有意义
-    var direct by remember { mutableStateOf(selectedDirect) }
     var modelTargetExpert by remember { mutableStateOf<Expert?>(null) }
     val expertModelState = rememberModelListState(
         modelId = modelTargetExpert?.chatModelId,
@@ -323,6 +371,7 @@ fun ExpertPickerSheet(
                                     expertModelState.open()
                                 },
                                 onClearModel = { onUpdateExpertModel(expert.id, null) },
+                                onEdit = { onEditExpert(expert) },
                             )
                         }
                     }
@@ -361,55 +410,33 @@ fun ExpertPickerSheet(
                                         checkedTeams + team.id
                                     }
                                 },
+                                onEdit = { onEditTeam(team) },
                             )
                         }
                     }
                 }
             }
-            val singleExpert = checked.size == 1 && checkedTeams.isEmpty()
-            if (singleExpert) {
-                Text(
-                    text = "只有一位专家，选择回复方式",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                ConnectedChoiceButtons(
-                    options = listOf(false, true),
-                    selected = direct,
-                    onSelect = { direct = it },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { option, selected ->
-                    ConnectedChoiceLabel(
-                        text = if (option) "直接聊" else "模型派发",
-                        selected = selected,
-                        icon = if (option) HugeIcons.UserCircle else HugeIcons.UserMultiple,
-                    )
-                }
-                Text(
-                    text = if (direct) {
-                        "这位专家用自己的提示词、模型和技能直接回复你，不经过主模型"
-                    } else {
-                        "主模型当编排者，判断需要时用 send_message 把任务派发给这位专家"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                TextButton(onClick = onEnableExpertCreator) {
+                    Text(if (expertCreator) "AI 生成已开启" else "AI 生成")
+                }
                 Text(
                     text = "已选 ${checked.size + checkedTeams.size} 项",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(onClick = onDismiss) { Text("取消") }
                 TextButton(onClick = {
-                    onConfirm(checked.toList(), checkedTeams.toList(), direct && singleExpert)
+                    onConfirm(checked.toList(), checkedTeams.toList())
                 }) { Text("确定") }
             }
         }
@@ -425,6 +452,7 @@ fun ExpertPickerSheet(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExpertCardItem(
     expert: Expert,
@@ -433,10 +461,12 @@ private fun ExpertCardItem(
     onToggle: () -> Unit,
     onPickModel: () -> Unit,
     onClearModel: () -> Unit,
+    onEdit: () -> Unit,
 ) {
     Card(
-        onClick = onToggle,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onToggle, onLongClick = onEdit),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = if (checked) {
@@ -494,16 +524,19 @@ private fun ExpertCardItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TeamCardItem(
     team: ExpertTeam,
     subtitle: String,
     checked: Boolean,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
 ) {
     Card(
-        onClick = onToggle,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onToggle, onLongClick = onEdit),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = if (checked) {

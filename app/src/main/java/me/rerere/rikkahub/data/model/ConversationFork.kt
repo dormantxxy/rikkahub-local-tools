@@ -46,6 +46,7 @@ internal fun Conversation.fork(
         expertIds = expertIds,
         expertTeamIds = expertTeamIds,
         expertDirect = expertDirect,
+        expertCreator = expertCreator,
         config = config,
         workspaceCwd = workspaceCwd,
         folderId = folderId,

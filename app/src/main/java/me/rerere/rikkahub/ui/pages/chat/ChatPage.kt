@@ -468,7 +468,10 @@ private fun ChatPageContent(
                     summonedExpertIds = conversation.expertIds,
                     summonedTeamIds = conversation.expertTeamIds,
                     expertDirect = conversation.expertDirect,
+                    expertCreator = conversation.expertCreator,
                     onUpdateExperts = vm::updateConversationExperts,
+                    onUpdateExpertCreator = vm::updateExpertCreator,
+                    onUpdateSettings = { transform -> vm.updateSettings(transform) },
                     onUpdateExpertModel = vm::updateExpertModel,
                     onMoreClick = {
                         showFilesSheet = true

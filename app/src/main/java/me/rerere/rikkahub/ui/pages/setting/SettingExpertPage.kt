@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -290,6 +289,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             initial = editingExpert ?: Expert(icon = DEFAULT_ICON_KEY),
             isNew = editingExpert == null,
             canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
+            canEditIdentity = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
             expertSkills = expertSkillInfos,
             providers = settings.providers,
             onDismiss = {
@@ -318,6 +318,7 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             initial = editingTeam ?: ExpertTeam(icon = DEFAULT_ICON_KEY),
             isNew = editingTeam == null,
             canEditIcon = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
+            canEditIdentity = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
             experts = experts,
             onDismiss = {
                 creatingTeam = false
@@ -587,10 +588,11 @@ private fun IconPickerDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExpertEditorDialog(
+internal fun ExpertEditorDialog(
     initial: Expert,
     isNew: Boolean,
     canEditIcon: Boolean,
+    canEditIdentity: Boolean = true,
     expertSkills: List<me.rerere.rikkahub.data.skills.ExpertSkillInfo>,
     providers: List<ProviderSetting>,
     onDismiss: () -> Unit,
@@ -645,11 +647,19 @@ private fun ExpertEditorDialog(
                     )
                 }
 
+                if (!canEditIdentity) {
+                    Text(
+                        text = "内置专家：名称、描述和提示词不可修改",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称") },
                     singleLine = true,
+                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -657,6 +667,7 @@ private fun ExpertEditorDialog(
                     onValueChange = { description = it },
                     label = { Text("一句话描述，编排者据此决定派给谁") },
                     minLines = 2,
+                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -664,6 +675,7 @@ private fun ExpertEditorDialog(
                     onValueChange = { systemPrompt = it },
                     label = { Text("系统提示词（专家自己的角色与要求）") },
                     minLines = 4,
+                    enabled = canEditIdentity,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 200.dp),
@@ -824,10 +836,11 @@ private fun ToggleRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TeamEditorDialog(
+internal fun TeamEditorDialog(
     initial: ExpertTeam,
     isNew: Boolean,
     canEditIcon: Boolean,
+    canEditIdentity: Boolean = true,
     experts: List<Expert>,
     onDismiss: () -> Unit,
     onSave: (ExpertTeam) -> Unit,
@@ -870,17 +883,26 @@ private fun TeamEditorDialog(
                     )
                 }
 
+                if (!canEditIdentity) {
+                    Text(
+                        text = "内置专家团：名称、描述和主理人提示词不可修改",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称") },
                     singleLine = true,
+                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
                     label = { Text("描述") },
+                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -891,6 +913,7 @@ private fun TeamEditorDialog(
                         Text("例：先做工作流路由，再按 产品→设计→实现→测试 派发；每阶段检查产出，不合格退回重做")
                     },
                     minLines = 4,
+                    enabled = canEditIdentity,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 180.dp),
@@ -983,15 +1006,23 @@ private fun ExpertSkillRow(
     Surface(
         onClick = onToggle,
         shape = RoundedCornerShape(16.dp),
-        color = if (checked) MaterialTheme.colorScheme.primaryContainer else CustomColors.listItemColors.containerColor,
+        color = if (checked) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        contentColor = if (checked) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Checkbox(checked = checked, onCheckedChange = { onToggle() })
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = info.displayName,
@@ -1015,6 +1046,14 @@ private fun ExpertSkillRow(
                         color = MaterialTheme.colorScheme.outline,
                     )
                 }
+            }
+            if (checked) {
+                Icon(
+                    imageVector = HugeIcons.CheckmarkCircle02,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
             }
             TextButton(onClick = onShowDetail) { Text("详情") }
         }

@@ -475,6 +475,7 @@ class ConversationRepository(
             expertIds = JsonInstant.encodeToString(conversation.expertIds),
             expertTeamIds = JsonInstant.encodeToString(conversation.expertTeamIds),
             expertDirect = conversation.expertDirect,
+            expertCreator = conversation.expertCreator,
             workspaceCwd = conversation.workspaceCwd ?: "",
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
@@ -501,6 +502,7 @@ class ConversationRepository(
             expertIds = JsonInstant.decodeFromString(conversationEntity.expertIds),
             expertTeamIds = JsonInstant.decodeFromString(conversationEntity.expertTeamIds),
             expertDirect = conversationEntity.expertDirect,
+            expertCreator = conversationEntity.expertCreator,
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
             config = conversationEntity.config.ifEmpty { null }?.let { JsonInstant.decodeFromString(it) },
@@ -562,6 +564,14 @@ class ConversationRepository(
             expertIds = JsonInstant.encodeToString(expertIds),
             expertTeamIds = JsonInstant.encodeToString(expertTeamIds),
             expertDirect = expertDirect,
+        )
+    }
+
+    /** 打开/关闭该会话的「AI 生成专家」工具，只更新这一列 */
+    suspend fun updateExpertCreator(conversationId: Uuid, expertCreator: Boolean) {
+        conversationDAO.updateExpertCreator(
+            id = conversationId.toString(),
+            expertCreator = expertCreator,
         )
     }
 

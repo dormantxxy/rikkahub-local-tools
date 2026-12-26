@@ -49,3 +49,12 @@ val Migration_37_38 = object : Migration(37, 38) {
         }
     }
 }
+
+/** 会话表新增「AI 生成专家」开关列：开启后才把专家创建工具暴露给模型 */
+val Migration_38_39 = object : Migration(38, 39) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        if (!db.hasColumn("ConversationEntity", "expert_creator")) {
+            db.execSQL("ALTER TABLE `ConversationEntity` ADD COLUMN `expert_creator` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+}

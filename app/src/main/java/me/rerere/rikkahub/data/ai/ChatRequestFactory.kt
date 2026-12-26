@@ -84,7 +84,7 @@ private const val EXPERT_TIMEOUT_MS = 10 * 60 * 1000L
  * 正常对话和压缩用同一份上下文组装请求，系统提示词、工具定义、参数和 sessionId 都相同，
  * 压缩请求的前缀才能和上一轮对话一致，命中提示词缓存。
  */
-class ChatTurnContext(
+data class ChatTurnContext(
     val settings: Settings,
     val assistant: Assistant,
     val model: Model,
@@ -98,6 +98,8 @@ class ChatTurnContext(
     val experts: List<Expert> = emptyList(),
     /** 当前对话已召唤的专家团（带主理人提示词） */
     val teams: List<ExpertTeam> = emptyList(),
+    /** 会话开了「AI 生成专家」：只在这时把 create_expert / create_expert_team 工具和提示暴露给模型 */
+    val expertCreator: Boolean = false,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -164,6 +166,7 @@ class ChatRequestFactory(
                     workspaceCwd = conversation.workspaceCwd,
                     extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
                 ),
+                expertCreator = conversation.expertCreator,
             )
         }
 
@@ -184,6 +187,7 @@ class ChatRequestFactory(
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
             ),
+            expertCreator = conversation.expertCreator,
         )
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
@@ -201,6 +205,7 @@ class ChatRequestFactory(
             tools = base.tools + dispatchTool,
             experts = experts,
             teams = teams,
+            expertCreator = base.expertCreator,
         )
     }
 
@@ -450,6 +455,11 @@ class ChatRequestFactory(
                     appendLine()
                     append(buildExpertDispatchPrompt(turn.experts, turn.teams))
                 }
+                // 只有用户点了「AI 生成」才提示模型可以创建专家/团；没开时一个字都不提
+                if (turn.expertCreator) {
+                    appendLine()
+                    append(EXPERT_CREATOR_HINT)
+                }
             }
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
@@ -490,6 +500,12 @@ class ChatRequestFactory(
         return StepRequest(requestMessages, params)
     }
 }
+
+/** 「AI 生成」开启时追加到系统提示词的一句说明；未开启时不出现 */
+private const val EXPERT_CREATOR_HINT =
+    "用户已开启「AI 生成专家」：当用户要求创建/生成专家或专家团时，调用 create_expert 或 " +
+        "create_expert_team 工具创建，数量与内容按用户要求来，不要自行设限；新创建的专家/专家团只加入列表，" +
+        "用户自己勾选后才会参与当前对话。用户没有要求时不要主动创建。"
 
 private const val CONTINUATION_HINT =
     "The conversation history before this point was replaced by the summary above. " +

@@ -65,10 +65,10 @@ import me.rerere.hugeicons.stroke.FolderAdd
 import me.rerere.hugeicons.stroke.ImageToVideo
 import me.rerere.hugeicons.stroke.InLove
 import me.rerere.hugeicons.stroke.LanguageCircle
-import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.ShoppingBag01
 import me.rerere.hugeicons.stroke.Sorting01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.TransactionHistory
@@ -383,18 +383,19 @@ fun ChatDrawerContent(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
             ) {
+                // 技能商店入口（原「助手」按钮位置；助手设置仍可点头像/助手选择器进入）
                 DrawerAction(
                     icon = {
                         Icon(
-                            imageVector = HugeIcons.LookTop,
-                            contentDescription = stringResource(R.string.assistant_page_title)
+                            imageVector = HugeIcons.ShoppingBag01,
+                            contentDescription = "技能市场"
                         )
                     },
                     label = {
-                        Text(stringResource(R.string.assistant_page_title))
+                        Text("技能市场")
                     },
                     onClick = {
-                        navController.navigate(Screen.Assistant)
+                        navController.navigate(Screen.SettingExpertMarket)
                     },
                 )
 
