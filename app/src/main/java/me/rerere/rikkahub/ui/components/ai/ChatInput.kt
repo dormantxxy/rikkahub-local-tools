@@ -161,7 +161,7 @@ fun ChatInput(
     expertCreator: Boolean = false,
     onUpdateExperts: (List<Uuid>, List<Uuid>, Boolean) -> Unit = { _, _, _ -> },
     onUpdateExpertCreator: (Boolean) -> Unit = {},
-    onUpdateSettings: ((Settings) -> Settings) -> Unit = {},
+    onUpdateSettings: ((Settings) -> Settings) -> Unit = { _ -> },
     onUpdateExpertModel: (Uuid, Uuid?) -> Unit = { _, _ -> },
     onStartVoiceMode: (() -> Unit)? = null,
     voiceState: VoiceSessionState = VoiceSessionState(),

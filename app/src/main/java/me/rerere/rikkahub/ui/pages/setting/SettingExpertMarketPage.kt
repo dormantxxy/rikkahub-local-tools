@@ -214,7 +214,10 @@ fun SettingExpertMarketPage() {
                         }
                     }
                 }
-                withContext(Dispatchers.Main) { installStage = "解压安装中…" }
+                withContext(Dispatchers.Main) {
+                    installStage = "解压安装中…"
+                    downloadFraction = null
+                }
                 skillManager.installExpertSkill(
                     zipBytes = bytes,
                     meta = ExpertSkillMarketMeta(
@@ -316,7 +319,9 @@ fun SettingExpertMarketPage() {
 
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) { page ->
                 if (page == 0) {
                     // 第 1 页：市场
