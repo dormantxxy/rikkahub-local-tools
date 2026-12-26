@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -581,7 +582,6 @@ private fun ExpertEditorDialog(
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
     var systemPrompt by remember { mutableStateOf(initial.systemPrompt) }
-    var maxSteps by remember { mutableStateOf(initial.maxSteps.toString()) }
     var chatModelId by remember { mutableStateOf(initial.chatModelId) }
     var reasoningLevel by remember { mutableStateOf(initial.reasoningLevel) }
     // null = 继承会话助手
@@ -669,14 +669,6 @@ private fun ExpertEditorDialog(
                         onUpdateReasoningLevel = { reasoningLevel = it },
                     )
                 }
-                OutlinedTextField(
-                    value = maxSteps,
-                    onValueChange = { input -> maxSteps = input.filter { it.isDigit() }.take(2) },
-                    label = { Text("步数上限") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
                 ToggleRow(
                     title = "继承会话助手的工具",
                     subtitle = if (inheritTools) "会话开了什么工具，专家就能用什么" else "只在下面勾选的工具里选",
@@ -747,7 +739,6 @@ private fun ExpertEditorDialog(
                             systemPrompt = systemPrompt,
                             chatModelId = chatModelId,
                             reasoningLevel = reasoningLevel,
-                            maxSteps = (maxSteps.toIntOrNull() ?: 24).coerceIn(1, 64),
                             localTools = if (inheritTools) null else tools.toList(),
                             // 只保留当前仍安装的技能，卸载过的不会被悄悄写回
                             enabledSkills = skills.filter { name -> expertSkills.any { it.name == name } }.toSet(),

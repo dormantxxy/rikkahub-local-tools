@@ -11,7 +11,7 @@ import kotlin.uuid.Uuid
  * 编排者（当前对话的主模型）通过 `send_message` 把子任务派发过来，专家在自己的上下文里跑完，
  * 只把最终结果回传给编排者，中间的工具调用不进入主对话。
  *
- * 模型、工具、技能留空时继承会话助手的配置；[maxSteps] 是这个子代理最多请求模型的次数。
+ * 模型、工具、技能留空时继承会话助手的配置；执行步数与主对话一致，不单独限制。
  */
 @Serializable
 data class Expert(
@@ -35,7 +35,6 @@ data class Expert(
      * 可空是为了兼容早期版本写入的 `"enabledSkills": null`，null 按空集合处理。
      */
     val enabledSkills: Set<String>? = null,
-    val maxSteps: Int = 24,
 )
 
 /**

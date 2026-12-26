@@ -216,7 +216,6 @@ class ChatRequestFactory(
             tools = tools,
             // 子代理不流式：中间过程没人看，直接拿最终结果
             stream = false,
-            maxSteps = expert.maxSteps.coerceIn(1, 64),
             retry = settings.retryPolicy(),
         )
         val hooks = object : AgentHooks {

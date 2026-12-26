@@ -23,14 +23,12 @@ object BuiltinExperts {
         name: String,
         description: String,
         prompt: String,
-        maxSteps: Int = 16,
     ) = Expert(
         id = id('e', index),
         name = name,
         icon = icon,
         description = description,
         systemPrompt = prompt,
-        maxSteps = maxSteps,
     )
 
     private fun team(
@@ -73,7 +71,6 @@ object BuiltinExperts {
             "你是 Android 逆向工程师，熟悉 apktool、smali、jadx、Frida、签名与加固。" +
                 "先看清单与目录结构，定位关键类和调用链，再给改法与验证方式。改包前先备份并说明回滚；" +
                 "改完要能说明如何保留用户数据和签名。",
-            20,
         ),
         expert(
             5, "test", "测试工程师",
@@ -201,7 +198,6 @@ object BuiltinExperts {
             "用 root/Shizuku 写可重复的设备脚本",
             "你是设备自动化工程师。用 root/Shizuku 能力写可重复执行的脚本：先确认命令幂等、再给执行步骤与验证方法。" +
                 "有破坏性的操作先说明影响与回滚办法。",
-            20,
         ),
 
         expert(
