@@ -203,6 +203,7 @@ fun ChatMessage(
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                conversationId = conversationId,
             )
 
             message.translation?.let { translation ->
@@ -313,6 +314,7 @@ private fun MessagePartsBlock(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    conversationId: String? = null,
 ) {
     val context = LocalContext.current
     // 消息输出HapticFeedback
