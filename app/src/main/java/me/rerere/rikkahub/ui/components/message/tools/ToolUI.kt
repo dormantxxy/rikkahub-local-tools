@@ -48,6 +48,8 @@ data class ToolUIContext(
     val loading: Boolean,
     /** 发起该工具调用的助手, 拿不到时为 null */
     val assistant: Assistant? = null,
+    /** 当前会话 id, 拿不到时为 null（用于关联专家运行记录等） */
+    val conversationId: String? = null,
 )
 
 /**

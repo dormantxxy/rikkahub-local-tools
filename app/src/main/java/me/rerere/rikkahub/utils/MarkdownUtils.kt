@@ -68,8 +68,7 @@ fun String.extractThinkingTitle(): String? {
         val line = lines[i].trim()
 
         // 检查是否为加粗格式且独占一整行
-        val boldPattern = Regex("^\\*\\*(.+?)\\*\\*$")
-        val match = boldPattern.find(line)
+        val match = BOLD_LINE_REGEX.find(line)
 
         if (match != null) {
             // 返回加粗标记内的文本内容
@@ -79,3 +78,6 @@ fun String.extractThinkingTitle(): String? {
 
     return null
 }
+
+// 提到顶层避免每行每次新建/编译正则（思考标题在流式渲染里高频调用）
+private val BOLD_LINE_REGEX = Regex("^\\*\\*(.+?)\\*\\*$")

@@ -384,6 +384,8 @@ class ConversationRepository(
         database.withTransaction {
             // 收藏表和会话没有外键，要单独删
             favoriteDAO.deleteNodeFavoritesOfConversation(conversationId)
+            // 专家运行记录也不跟会话建外键，跟着会话一起清理
+            database.expertRunDao().deleteByConversation(conversationId)
             // message_node 会通过 CASCADE 自动删除
             conversationDAO.delete(
                 conversationToConversationEntity(conversation)

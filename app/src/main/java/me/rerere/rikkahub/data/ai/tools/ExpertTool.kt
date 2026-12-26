@@ -12,6 +12,9 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 
+/** 任何 <expert_result ...> / </expert_result> 形态的标签前缀都转义，防正文提前闭合或伪造块 */
+private val EXPERT_TAG_ESCAPE = Regex("(?i)<(?=\\s*/?\\s*expert_result)")
+
 /** 派发给专家的结果正文上限，超出部分截断：主对话只需要结论，不需要专家的整段过程 */
 private const val MAX_EXPERT_RESULT_CHARS = 12_000
 
@@ -56,8 +59,8 @@ fun buildExpertDispatchTool(
                 } else {
                     raw.replaceLoneSurrogates()
                 }
-                // 专家结果正文里若出现闭合标签，转义掉，防止把标签提前闭合
-                val text = truncated.replace("</expert_result>", "&lt;/expert_result&gt;")
+                // 正文里任何标签形态都转义，防止提前闭合标签或伪造新的 <expert_result> 块
+                val text = EXPERT_TAG_ESCAPE.replace(truncated) { "&lt;" + it.value.substring(1) }
                 listOf(
                     UIMessagePart.Text(
                         buildString {
@@ -90,7 +93,7 @@ fun buildExpertDispatchTool(
             互不依赖的任务可以在同一步里一次发出多个 send_message 调用并行派发。
         """.trimIndent(),
         parallelizable = true,
-        execute = { args -> handle("", args) },
+        execute = { args -> handle(kotlin.uuid.Uuid.random().toString(), args) },
         executeWithId = { toolCallId, args -> handle(toolCallId, args) },
         parameters = {
             InputSchema.Obj(

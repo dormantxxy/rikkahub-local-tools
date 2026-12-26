@@ -2,10 +2,12 @@ package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Instant
@@ -32,6 +34,14 @@ private const val EMPTY_TOOL_OUTPUT = "(no output)"
 
 // 并发执行可并发工具时的上限，避免同一 provider 被并发打限流
 private const val PARALLEL_TOOL_LIMIT = 3
+
+// 进程级共享：多会话/多步同时派发专家时也共用这个上限
+private val parallelToolSemaphore = Semaphore(PARALLEL_TOOL_LIMIT)
+
+private sealed interface ParallelToolEvent {
+    data class Started(val index: Int, val at: Instant) : ParallelToolEvent
+    data class Finished(val index: Int, val output: List<UIMessagePart>, val at: Instant) : ParallelToolEvent
+}
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
@@ -207,27 +217,60 @@ internal class AgentLoop(
             }
             return
         }
-        // 先把所有工具标成运行中，界面能同时显示多个专家在跑
-        tools.forEach { tool ->
-            updateTool(tool.toolCallId) { it.copy(startedAt = Clock.System.now(), finishedAt = null) }
-        }
+        // 不提前标 startedAt：拿到信号量真正开跑时才标，排队中的专家不算耗时。
+        // 开跑/结束事件由单协程顺序写回消息状态（谁先完成谁先更新）；取消时也把已完成结果写回
         coroutineScope {
-            val semaphore = Semaphore(PARALLEL_TOOL_LIMIT)
-            val finished = Channel<Pair<Int, Pair<List<UIMessagePart>, Instant>>>(tools.size)
+            val events = Channel<ParallelToolEvent>(Channel.UNLIMITED)
             val jobs = tools.mapIndexed { index, tool ->
                 launch(Dispatchers.IO) {
-                    val output = semaphore.withPermit { execute(tool) }
-                    finished.send(index to (output to Clock.System.now()))
+                    try {
+                        parallelToolSemaphore.withPermit {
+                            events.send(ParallelToolEvent.Started(index, Clock.System.now()))
+                            val output = execute(tool)
+                            events.send(ParallelToolEvent.Finished(index, output, Clock.System.now()))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // 单个工具意外失败不能拖垮同批其它专家
+                        events.send(
+                            ParallelToolEvent.Finished(
+                                index = index,
+                                output = errorOutput("[${e.javaClass.simpleName}] ${e.message ?: "no message"}"),
+                                at = Clock.System.now(),
+                            )
+                        )
+                    }
                 }
             }
-            // 由单个协程顺序写回消息状态，谁先完成谁先更新，中途取消时已完成的结果不会丢
-            repeat(tools.size) {
-                val (index, result) = finished.receive()
-                updateTool(tools[index].toolCallId) {
-                    it.copy(output = result.first, finishedAt = result.second)
+            suspend fun apply(event: ParallelToolEvent) {
+                when (event) {
+                    is ParallelToolEvent.Started -> updateTool(tools[event.index].toolCallId) {
+                        it.copy(startedAt = event.at, finishedAt = null)
+                    }
+
+                    is ParallelToolEvent.Finished -> updateTool(tools[event.index].toolCallId) {
+                        it.copy(output = event.output, finishedAt = event.at)
+                    }
                 }
             }
-            finished.close()
+            var completed = 0
+            try {
+                while (completed < tools.size) {
+                    val event = events.receive()
+                    if (event is ParallelToolEvent.Finished) completed++
+                    apply(event)
+                }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    while (true) {
+                        val event = events.tryReceive().getOrNull() ?: break
+                        apply(event)
+                    }
+                }
+                throw e
+            }
+            events.close()
             jobs.forEach { it.join() }
         }
     }

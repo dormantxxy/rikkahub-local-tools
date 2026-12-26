@@ -1,6 +1,8 @@
 package me.rerere.rikkahub.data.repository
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,20 +37,39 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         }
     }
 
-    /** 运行中更新：内存实时状态 + 落库（调用方按 AgentEvent 粒度调用，不会太频繁） */
-    suspend fun save(run: ExpertRun) {
+    /** 只更新内存里的实时状态（流式每个 chunk 调用，很轻，不写库） */
+    fun publishActive(run: ExpertRun) {
         _activeRuns.update { it + (run.id to run) }
+    }
+
+    /** 只落库（调用方节流，比如每 800ms 或关键节点才写） */
+    suspend fun persist(run: ExpertRun) {
         withContext(Dispatchers.IO) {
             runCatching { dao.upsert(run.toEntity()) }
+                .onFailure { Log.w(TAG, "persist expert run ${run.id} failed", it) }
         }
     }
 
-    /** 结束：先落最终状态再从活跃表移除（界面会回落到数据库读取） */
+    /** 运行开始时用：内存实时状态 + 立即落库 */
+    suspend fun save(run: ExpertRun) {
+        publishActive(run)
+        persist(run)
+    }
+
+    /** 结束：先落最终状态，等界面稳 3 秒再从活跃表移除（期间详情页沿用内存里的运行记录，不会闪回无记录） */
     suspend fun finish(run: ExpertRun) {
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching { dao.upsert(run.toEntity()) }
+                .onFailure { Log.w(TAG, "finish expert run ${run.id} failed", it) }
+        }
+        withContext(NonCancellable) {
+            delay(3000)
         }
         _activeRuns.update { it - run.id }
+    }
+
+    companion object {
+        private const val TAG = "ExpertRunRepository"
     }
 
     private fun ExpertRun.toEntity() = ExpertRunEntity(
@@ -74,6 +95,7 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         modelName = modelName,
         status = status,
         steps = runCatching { json.decodeFromString<List<ExpertRunStep>>(stepsJson) }
+            .onFailure { Log.w(TAG, "decode steps of expert run $id failed", it) }
             .getOrDefault(emptyList()),
         error = error,
         createdAt = createdAt,

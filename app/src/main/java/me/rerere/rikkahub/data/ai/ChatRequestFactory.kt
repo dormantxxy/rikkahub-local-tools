@@ -68,6 +68,7 @@ import me.rerere.rikkahub.data.repository.memoryId
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -108,6 +109,8 @@ data class ChatTurnContext(
     val teams: List<ExpertTeam> = emptyList(),
     /** 会话开了「AI 生成专家」：只在这时把 create_expert / create_expert_team 工具和提示暴露给模型 */
     val expertCreator: Boolean = false,
+    /** 本轮专家可用的市场技能（每轮读一次，所有专家共用，避免并行派发重复读盘） */
+    val expertExtraSkills: List<me.rerere.rikkahub.data.skills.SkillMetadata> = emptyList(),
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -156,6 +159,11 @@ class ChatRequestFactory(
         // 单专家直接聊：只召唤了一位专家、没召唤团，且会话选了直接模式 → 整个对话由该专家回复，
         // 不注册 send_message、不注入编排者提示词
         val directExpert = experts.singleOrNull()?.takeIf { conversation.expertDirect && teams.isEmpty() }
+        val expertExtraSkills = if (directExpert != null || experts.isNotEmpty()) {
+            kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() }
+        } else {
+            emptyList()
+        }
         if (directExpert != null) {
             val expertModel = resolveExpertModel(settings, directExpert, conversationModel)
                 ?: throw IllegalStateException("No chat model selected")
@@ -176,9 +184,10 @@ class ChatRequestFactory(
                     model = expertModel,
                     conversationId = conversation.id,
                     workspaceCwd = conversation.workspaceCwd,
-                    extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
+                    extraSkills = expertExtraSkills,
                 ) + creatorTools,
                 expertCreator = conversation.expertCreator,
+                expertExtraSkills = expertExtraSkills,
             )
         }
 
@@ -202,6 +211,7 @@ class ChatRequestFactory(
                 workspaceCwd = conversation.workspaceCwd,
             ) + creatorTools,
             expertCreator = conversation.expertCreator,
+            expertExtraSkills = expertExtraSkills,
         )
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { toolCallId, expert, task ->
@@ -252,7 +262,7 @@ class ChatRequestFactory(
         val expertModel = resolveExpertModel(settings, expert, context.model) ?: context.model
         val providerSetting = expertModel.findProvider(settings.providers)
             ?: context.providerSetting
-        // 专家可以有自己的工具子集、模型、技能；没配置就沿用会话助手的
+        // 专家可配自己的工具子集与模型（没配才沿用会话助手）；技能按专家勾选，没勾就没有
         val expertAssistant = context.assistant.asExpertAssistant(expert, expertModel)
         val tools = chatToolFactory.createTools(
             settings = settings,
@@ -260,7 +270,7 @@ class ChatRequestFactory(
             model = expertModel,
             conversationId = context.conversationId,
             workspaceCwd = context.workspaceCwd,
-            extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
+            extraSkills = context.expertExtraSkills,
         ).filterNot { it.name in EXPERT_EXCLUDED_TOOLS }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
@@ -270,8 +280,8 @@ class ChatRequestFactory(
             providerSetting = providerSetting,
             messages = listOf(UIMessage.user(task)),
             tools = tools,
-            // 子代理不流式：中间过程没人看，直接拿最终结果
-            stream = false,
+            // 子代理也流式：思考/回复逐字更新到运行记录，展开详情时和主聊天一样实时（不写进主对话）
+            stream = true,
             retry = settings.retryPolicy(),
         )
         val hooks = object : AgentHooks {
@@ -297,14 +307,22 @@ class ChatRequestFactory(
                         maxTokens = expertAssistant.maxTokens,
                         tools = tools,
                         reasoningLevel = expertAssistant.reasoningLevel,
-                        sessionId = context.conversationId.toString(),
+                        customHeaders = buildList {
+                            addAll(expertAssistant.customHeaders)
+                            addAll(expertModel.customHeaders)
+                        },
+                        customBody = buildList {
+                            addAll(expertAssistant.customBodies)
+                            addAll(expertModel.customBodies)
+                        },
+                        sessionId = "${context.conversationId}-expert-${expert.id}",
                     ),
                 )
             }
         }
 
         // 运行记录（expert_runs）：给界面看思考与工具调用，不进发给模型的上下文
-        val trackingId = runId?.takeIf { it.isNotBlank() }
+        val trackingId = runId?.takeIf { it.isNotBlank() }?.let { "${context.conversationId}\u0000$it" }
         var expertRun: ExpertRun? = if (trackingId != null) {
             ExpertRun(
                 id = trackingId,
@@ -330,28 +348,33 @@ class ChatRequestFactory(
             expertRunRepository.finish(finished)
         }
 
+        // 流式时事件很密：内存实时状态每次都更新，落库节流到 800ms 一次（结束/取消时一定落最终状态）
+        var lastPersistedAt = 0L
+        suspend fun applyMessage(message: UIMessage, persistNow: Boolean = false) {
+            val current = expertRun ?: return
+            val updated = current.copy(steps = message.toExpertRunSteps())
+            expertRun = updated
+            expertRunRepository.publishActive(updated)
+            val now = System.currentTimeMillis()
+            if (persistNow || now - lastPersistedAt >= 800L) {
+                lastPersistedAt = now
+                expertRunRepository.persist(updated)
+            }
+        }
+
         var finishReason: AgentFinishReason? = null
         var result = ""
         val finishedInTime = try {
             kotlinx.coroutines.withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
                 runAgent(request, hooks).collect { event ->
                     when (event) {
-                        is AgentEvent.MessageUpdated -> {
-                            val current = expertRun
-                            if (current != null) {
-                                val updated = current.copy(steps = event.message.toExpertRunSteps())
-                                expertRun = updated
-                                expertRunRepository.save(updated)
-                            }
-                        }
+                        is AgentEvent.MessageUpdated -> applyMessage(event.message)
 
                         is AgentEvent.Finished -> {
                             finishReason = event.reason
                             result = event.message.toText()
-                            val current = expertRun
-                            if (current != null) {
-                                expertRun = current.copy(steps = event.message.toExpertRunSteps())
-                            }
+                            // 最终步骤直接写进本地记录，随后的 finishRun 一定会落库
+                            expertRun = expertRun?.copy(steps = event.message.toExpertRunSteps())
                         }
 
                         else -> Unit
@@ -708,31 +731,41 @@ internal fun buildExpertDispatchPrompt(
 
 private const val MAX_EXPERT_STEP_CHARS = 20_000
 
+/** 截断到上限；超限才复制子串，并清掉落单代理字符（防切坏 emoji/CJK 扩展） */
+private fun String.capStep(): String =
+    if (length <= MAX_EXPERT_STEP_CHARS) {
+        this
+    } else {
+        substring(0, MAX_EXPERT_STEP_CHARS).replaceLoneSurrogates() + "\n…（过长已截断）"
+    }
+
 /** 把专家子代理的消息 parts 转成运行记录步骤（思考 / 回复文本 / 工具调用） */
 private fun UIMessage.toExpertRunSteps(): List<ExpertRunStep> = parts.mapNotNull { part ->
     when (part) {
         is UIMessagePart.Reasoning -> ExpertRunStep(
             type = "reasoning",
-            text = part.reasoning.take(MAX_EXPERT_STEP_CHARS),
+            text = part.reasoning.capStep(),
             startedAt = part.createdAt.toEpochMilliseconds(),
             finishedAt = part.finishedAt?.toEpochMilliseconds(),
         )
 
         is UIMessagePart.Text -> part.text.takeIf { it.isNotBlank() }?.let { text ->
-            ExpertRunStep(type = "text", text = text.take(MAX_EXPERT_STEP_CHARS))
+            ExpertRunStep(type = "text", text = text.capStep())
         }
 
         is UIMessagePart.Tool -> {
             val outputText = part.output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-            val isError = runCatching {
-                JsonInstant.parseToJsonElement(outputText).jsonObject["error"]
-            }.getOrNull()?.let { it !is JsonNull } == true
+            // 只有执行完且看起来像 JSON 时才解析 error（流式期间 null 输出不用每 chunk 解析一次）
+            val isError = part.isExecuted && outputText.startsWith("{") && outputText.contains("\"error\"") &&
+                runCatching {
+                    JsonInstant.parseToJsonElement(outputText).jsonObject["error"]
+                }.getOrNull().let { it != null && it !is JsonNull }
             ExpertRunStep(
                 type = "tool",
                 toolName = part.toolName,
                 toolCallId = part.toolCallId,
-                input = part.input.take(MAX_EXPERT_STEP_CHARS),
-                output = outputText.take(MAX_EXPERT_STEP_CHARS),
+                input = part.input.capStep(),
+                output = outputText.capStep(),
                 status = when {
                     part.isExecuted -> if (isError) "error" else "done"
                     part.startedAt != null -> "running"

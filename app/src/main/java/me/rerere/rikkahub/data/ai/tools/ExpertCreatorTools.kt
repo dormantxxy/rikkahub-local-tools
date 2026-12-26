@@ -72,8 +72,9 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                 if (name.isBlank()) {
                     errorText("name 不能为空")
                 } else {
-                    val description = obj.str("description")
-                    val systemPrompt = obj.str("systemPrompt")
+                    settingsStore.awaitLoaded()
+                    val description = obj.str("description").take(500)
+                    val systemPrompt = obj.str("systemPrompt").take(8000)
                     val icon = obj.str("icon").ifBlank { DEFAULT_EXPERT_ICON }
                     var created: Expert? = null
                     var existing: Expert? = null
@@ -99,8 +100,10 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                     val made = created
                     if (made != null) {
                         resultText("已创建专家「$name」（expert_id=${made.id}），已加入专家列表，未自动选中。")
-                    } else {
+                    } else if (existing != null) {
                         resultText("专家「$name」已存在（expert_id=${existing?.id}），没有重复创建。")
+                    } else {
+                        errorText("设置数据还没准备好，稍后再试一次")
                     }
                 }
             }
@@ -161,14 +164,18 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
             } else if (members.isEmpty()) {
                 errorText("members 不能为空，至少给一位成员")
             } else {
-                val description = obj.str("description")
-                val leadPrompt = obj.str("leadPrompt")
+                val description = obj.str("description").take(500)
+                val leadPrompt = obj.str("leadPrompt").take(8000)
+                settingsStore.awaitLoaded()
                 val currentSettings = settingsStore.settingsFlow.value
                 val memberIds = mutableListOf<Uuid>()
                 val newExperts = mutableListOf<Expert>()
                 val memberNames = mutableListOf<String>()
 
-                for (raw in members) {
+                if (members.size > 20) {
+                    errorText("members 超过 20 位，最多支持 20 位成员，请分批创建")
+                } else {
+                for (raw in members.take(20)) {
                     val memberObj = raw as? JsonObject ?: continue
                     val expertId = memberObj.str("expert_id")
                     val memberName = memberObj.str("name").take(MAX_NAME_LENGTH)
@@ -196,8 +203,8 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                         id = Uuid.random(),
                         name = memberName,
                         icon = memberObj.str("icon").ifBlank { DEFAULT_EXPERT_ICON },
-                        description = memberObj.str("description"),
-                        systemPrompt = memberObj.str("systemPrompt"),
+                        description = memberObj.str("description").take(500),
+                        systemPrompt = memberObj.str("systemPrompt").take(8000),
                     )
                     newExperts += member
                     memberIds += member.id
@@ -225,6 +232,7 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                             "已加入专家团列表，未自动选中。"
                     )
                 }
+            }
             }
         },
     )

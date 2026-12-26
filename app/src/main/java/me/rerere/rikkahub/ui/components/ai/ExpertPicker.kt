@@ -290,6 +290,9 @@ fun ExpertPickerSheet(
             it.name.contains(query, ignoreCase = true) || it.description.contains(query, ignoreCase = true)
         }
     }
+    // 索引一次，列表项重组时 O(1) 查模型/成员是否存在
+    val expertsById = remember(experts) { experts.associateBy { it.id } }
+    val modelsById = remember(providers) { providers.flatMap { it.models }.associateBy { it.id } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -362,7 +365,7 @@ fun ExpertPickerSheet(
                             ExpertCardItem(
                                 expert = expert,
                                 checked = expert.id in checked,
-                                model = expert.chatModelId?.let { providers.findModelById(it) },
+                                model = expert.chatModelId?.let { modelsById[it] },
                                 onToggle = {
                                     checked = if (expert.id in checked) checked - expert.id else checked + expert.id
                                 },
@@ -394,7 +397,7 @@ fun ExpertPickerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(filteredTeams, key = { it.id }) { team ->
-                            val memberCount = team.expertIds.count { id -> experts.any { it.id == id } }
+                            val memberCount = team.expertIds.count { id -> id in expertsById }
                             TeamCardItem(
                                 team = team,
                                 subtitle = buildString {

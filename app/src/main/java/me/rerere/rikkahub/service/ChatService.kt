@@ -722,6 +722,11 @@ class ChatService(
         val conversationId = session.id
         // 本轮的任务对象：停止后立刻开的新一轮不能被旧任务的收尾改写状态
         val selfJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+        // 还是本轮（没有更新一轮接手）才允许改本轮收尾状态/发结束事件
+        fun isCurrentTurn(): Boolean {
+            val current = session.getJob()
+            return current == null || current === selfJob
+        }
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
         session.replyMessageId.value = null
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
@@ -823,9 +828,8 @@ class ChatService(
             } finally {
                 // 兜底保存放到后台线程：长对话取消时整理消息和落库也不该卡住界面
                 withContext(Dispatchers.Default + NonCancellable) {
-                    val currentJob = session.getJob()
                     // 停止后马上开了新一轮：旧任务的收尾不能动新一轮的状态（处理状态/思考块/通知）
-                    if (currentJob == null || currentJob === selfJob) {
+                    if (isCurrentTurn()) {
                         session.processingStatus.value = null
                         // 可能被取消了，或者意外结束，兜底保存
                         val finished = session.finishGeneration()
@@ -851,7 +855,10 @@ class ChatService(
             }
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            // 停止后马上开了新一轮：旧任务不再发结束事件，别把新一轮的通知清掉
+            if (isCurrentTurn()) {
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             throw e
         } catch (e: InvalidMcpServerNamesException) {
             session.inbox.pause()
@@ -864,7 +871,9 @@ class ChatService(
             return TurnResult.Failed
         } catch (e: Exception) {
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (isCurrentTurn()) {
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             session.inbox.pause()
             e.printStackTrace()
             addError(e, conversationId, title = context.getString(R.string.error_title_generation))
@@ -875,7 +884,9 @@ class ChatService(
             // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
             // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
             // 抛出后那块大分配已随栈展开释放，可以继续运行
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (isCurrentTurn()) {
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             session.inbox.pause()
             Log.e(TAG, "runTurn: out of memory", e)
             Logging.log(TAG, "runTurn: $e")
