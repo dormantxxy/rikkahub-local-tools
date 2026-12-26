@@ -113,7 +113,7 @@ class SkillMarket(private val client: OkHttpClient) {
         json.decodeFromJsonElement<Detail>(element)
     }
 
-    /** 下载技能包（zip 字节） */
+    /** 下载技能包（zip 字节），限制最大 20MB 防止异常响应把内存打爆 */
     suspend fun download(id: String): ByteArray = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("$BASE/api/skills/${id}/download")
@@ -121,7 +121,12 @@ class SkillMarket(private val client: OkHttpClient) {
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("下载失败：HTTP ${response.code}")
-            response.body?.bytes() ?: error("下载失败：空响应")
+            val body = response.body ?: error("下载失败：空响应")
+            if (body.contentLength() > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+            val source = body.source()
+            source.request(MAX_DOWNLOAD_BYTES + 1)
+            if (source.buffer.size > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+            body.bytes()
         }
     }
 
@@ -157,5 +162,6 @@ class SkillMarket(private val client: OkHttpClient) {
 
     companion object {
         const val BASE = "https://skills.cherryin.ai"
+        private const val MAX_DOWNLOAD_BYTES = 20L * 1024 * 1024
     }
 }

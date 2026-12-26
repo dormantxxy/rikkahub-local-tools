@@ -86,6 +86,8 @@ data class Settings(
     val expertTeams: List<ExpertTeam> = emptyList(),
     /** 内置专家是否已注入过；用户删掉内置专家后不会再自动加回来 */
     val expertsSeeded: Boolean = false,
+    /** 已注入的内置专家清单版本；内置清单扩充后据此补发新增的专家 */
+    val expertsSeedVersion: Int = 0,
     val webServerEnabled: Boolean = false,
     val webServerPort: Int = 8080,
     val webServerJwtEnabled: Boolean = false,

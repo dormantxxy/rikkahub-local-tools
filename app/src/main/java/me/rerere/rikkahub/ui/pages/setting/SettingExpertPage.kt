@@ -38,7 +38,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +50,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
@@ -752,7 +749,8 @@ private fun ExpertEditorDialog(
                             reasoningLevel = reasoningLevel,
                             maxSteps = (maxSteps.toIntOrNull() ?: 24).coerceIn(1, 64),
                             localTools = if (inheritTools) null else tools.toList(),
-                            enabledSkills = skills,
+                            // 只保留当前仍安装的技能，卸载过的不会被悄悄写回
+                            enabledSkills = skills.filter { name -> expertSkills.any { it.name == name } }.toSet(),
                         )
                     )
                 },

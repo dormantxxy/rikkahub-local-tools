@@ -204,7 +204,7 @@ class ChatRequestFactory(
             model = expertModel,
             conversationId = context.conversationId,
             workspaceCwd = context.workspaceCwd,
-            extraSkills = skillManager.listExpertSkills(),
+            extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
         ).filterNot { it.name in EXPERT_EXCLUDED_TOOLS }
         val request = AgentRequest(
             provider = usageRecorder.wrap(
@@ -406,7 +406,7 @@ class ChatRequestFactory(
                 // 召唤了专家：追加可用专家清单和派发规则，编排者据此决定把任务交给谁
                 if (turn.experts.isNotEmpty()) {
                     appendLine()
-                    append(buildExpertDispatchPrompt(turn.experts, messages))
+                    append(buildExpertDispatchPrompt(turn.experts))
                 }
             }
             if (system.isNotBlank()) {
@@ -516,12 +516,10 @@ internal fun Settings.retryPolicy() =
 /**
  * 编排者看到的专家清单与派发规则（对齐 WorkBuddy 的提示词）。
  *
- * 用户在本轮消息里 @ 了某个专家时追加一段强制派发：这类任务必须交给被点名的人，
- * 模型不能自己答、也不能改派给别的专家。
+ * 用户只需在输入框写需求；召唤了哪些专家，由模型自己判断该派给谁。
  */
 internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
-    messages: List<UIMessage>,
 ): String {
     return buildString {
         appendLine("<available_experts>")

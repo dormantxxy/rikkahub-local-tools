@@ -88,11 +88,12 @@ class SkillManager(
                 temp.mkdirs()
                 try {
                     unzipSafely(zipBytes, temp)
-                    // 找 SKILL.md：根目录或唯一一层子目录
+                    // 找 SKILL.md：根目录直接有，或包了一层子目录（跳过 __MACOSX 等垃圾目录）
+                    val candidates = temp.listFiles().orEmpty()
+                        .filter { it.isDirectory && it.name != "__MACOSX" && !it.name.startsWith(".") }
                     val skillDir = when {
                         temp.resolve("SKILL.md").isFile -> temp
-                        else -> temp.listFiles()?.filter { it.isDirectory }?.singleOrNull()
-                            ?.takeIf { it.resolve("SKILL.md").isFile }
+                        else -> candidates.firstOrNull { it.resolve("SKILL.md").isFile }
                             ?: error("技能包里没有找到 SKILL.md")
                     }
                     val skillMd = skillDir.resolve("SKILL.md").readText()
@@ -137,6 +138,8 @@ class SkillManager(
             while (true) {
                 val entry = zip.nextEntry ?: break
                 val name = entry.name.replace('\\', '/')
+                // 跳过 macOS 打包产生的垃圾条目
+                if (name.startsWith("__MACOSX/") || name.substringAfterLast('/') == ".DS_Store") continue
                 if (name.startsWith("/") || name.contains("..")) continue
                 val out = File(canonicalRoot, name).canonicalFile
                 if (!out.path.startsWith(canonicalRoot.path + File.separator) && out != canonicalRoot) continue

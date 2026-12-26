@@ -40,6 +40,7 @@ import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV3Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV4Migration
 import me.rerere.rikkahub.data.datastore.migration.PreferenceStoreV5Migration
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.fillBuiltinExpertIcons
 import me.rerere.rikkahub.data.model.seedBuiltinExperts
 import java.io.File
@@ -182,6 +183,7 @@ class SettingsStore internal constructor(
         val EXPERTS = stringPreferencesKey("experts")
         val EXPERT_TEAMS = stringPreferencesKey("expert_teams")
         val EXPERTS_SEEDED = booleanPreferencesKey("experts_seeded")
+        val EXPERTS_SEED_VERSION = intPreferencesKey("experts_seed_version")
 
         // 备份提醒
         val BACKUP_REMINDER_CONFIG = stringPreferencesKey("backup_reminder_config")
@@ -243,8 +245,8 @@ class SettingsStore internal constructor(
                 Runtime.getRuntime().halt(1)
                 throw e
             }
-            // 第一次启动补上内置专家和专家团；用户删掉后不会再加回来
-            if (!state.value.expertsSeeded) {
+            // 第一次启动补上内置专家和专家团；内置清单扩充（版本号变大）时补发新增的
+            if (!state.value.expertsSeeded || state.value.expertsSeedVersion < BuiltinExperts.SEED_VERSION) {
                 runCatching { update { it.seedBuiltinExperts() } }
                     .onFailure { Log.e(TAG, "Failed to seed builtin experts", it) }
             }

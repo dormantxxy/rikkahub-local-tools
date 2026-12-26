@@ -73,7 +73,7 @@ fun buildExpertDispatchTool(
                             append("<expert_result expert_id=\"")
                             append(expert.id)
                             append("\" name=\"")
-                            append(expert.name)
+                            append(expert.name.replace("&", "&amp;").replace("\"", "&quot;"))
                             append("\">\n")
                             append(text.trim())
                             append("\n</expert_result>")

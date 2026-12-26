@@ -11,6 +11,9 @@ import me.rerere.rikkahub.data.datastore.Settings
  */
 object BuiltinExperts {
 
+    /** 内置专家清单版本：新增内置专家后 +1，老用户启动时补发新增的 */
+    const val SEED_VERSION = 2
+
     private fun id(prefix: Char, index: Int): Uuid =
         Uuid.parse("${prefix}0000000-0000-4000-8000-${index.toString().padStart(12, '0')}")
 
@@ -499,6 +502,7 @@ fun Settings.seedBuiltinExperts(): Settings {
         experts = experts + addExperts,
         expertTeams = expertTeams + addTeams,
         expertsSeeded = true,
+        expertsSeedVersion = BuiltinExperts.SEED_VERSION,
     )
 }
 
