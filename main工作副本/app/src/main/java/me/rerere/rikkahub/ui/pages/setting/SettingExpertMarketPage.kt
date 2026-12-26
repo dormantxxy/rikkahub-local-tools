@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,7 +73,6 @@ import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMarket
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.theme.CustomColors
-import me.rerere.rikkahub.utils.plus
 import org.koin.compose.koinInject
 
 /**
@@ -163,6 +164,8 @@ fun SettingExpertMarketPage() {
                     mobileOnly = mobileOnly,
                     enterpriseOnly = enterpriseOnly,
                 )
+                // 等待期间搜索/筛选变了：这一页属于旧条件，丢掉，不把旧结果拼进新列表
+                if (nextCursor != cursor) return@launch
                 // 按 id 去重：重复 key 会让列表崩
                 marketItems = (marketItems + page.items).distinctBy { it.id }
                 nextCursor = page.nextCursor
@@ -234,10 +237,9 @@ fun SettingExpertMarketPage() {
         }
     }
 
-    fun uninstall(skillId: String, displayName: String) {
-        val name = installedNameByMarketId[skillId] ?: return
+    fun uninstallByName(name: String, displayName: String) {
         if (busyId != null) return
-        busyId = skillId
+        busyId = "skill:$name"
         scope.launch {
             val ok = skillManager.uninstallExpertSkill(name)
             message = if (ok) "已卸载：$displayName" else "卸载失败"
@@ -261,7 +263,8 @@ fun SettingExpertMarketPage() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp)
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TextField(
@@ -360,7 +363,7 @@ fun SettingExpertMarketPage() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // 左列：市场列表
-                Column(modifier = Modifier.weight(0.58f).fillMaxSize()) {
+                Column(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
                     Text(
                         text = if (loading) "搜索中…" else "共 $total 个技能",
                         style = MaterialTheme.typography.labelMedium,
@@ -368,7 +371,7 @@ fun SettingExpertMarketPage() {
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
@@ -402,7 +405,7 @@ fun SettingExpertMarketPage() {
                 }
 
                 // 右列：已安装
-                Column(modifier = Modifier.weight(0.42f).fillMaxSize()) {
+                Column(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
                     Text(
                         text = "已安装 ${installedInfos.size}",
                         style = MaterialTheme.typography.labelMedium,
@@ -410,7 +413,7 @@ fun SettingExpertMarketPage() {
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 24.dp),
                     ) {
@@ -420,10 +423,8 @@ fun SettingExpertMarketPage() {
                         items(installedInfos, key = { it.name }) { info ->
                             InstalledCard(
                                 info = info,
-                                busy = busyId == info.marketId,
-                                onUninstall = {
-                                    info.marketId?.let { uninstall(it, info.displayName) }
-                                },
+                                busy = busyId == "skill:${info.name}",
+                                onUninstall = { uninstallByName(info.name, info.displayName) },
                             )
                         }
                     }
@@ -532,7 +533,12 @@ fun SettingExpertMarketPage() {
                             if (installed) {
                                 OutlinedButton(
                                     enabled = busyId == null,
-                                    onClick = { uninstall(currentDetail.id, currentDetail.name.text()) },
+                                    onClick = {
+                                        // 详情只有市场 id，落库用的是技能目录名，从已安装列表里反查
+                                        installedNameByMarketId[currentDetail.id]?.let { name ->
+                                            uninstallByName(name, currentDetail.name.text())
+                                        }
+                                    },
                                 ) { Text("卸载") }
                                 TextButton(onClick = { detail = null }) { Text("关闭") }
                             } else {

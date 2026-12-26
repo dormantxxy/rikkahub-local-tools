@@ -121,7 +121,7 @@ class SkillMarket(private val client: OkHttpClient) {
             if (!category.isNullOrBlank()) put("category", category)
             if (!cursor.isNullOrBlank()) put("cursor", cursor)
             if (mobileOnly) put("mobileSupport", "supported")
-            if (enterpriseOnly) put("tag", "企业版")
+            if (enterpriseOnly) put("tag", ENTERPRISE_TAG)
         }
         val element = trpc("skill.catalogPage", buildJsonObject { put("json", input) }.toString())
         json.decodeFromJsonElement<Page>(element)
