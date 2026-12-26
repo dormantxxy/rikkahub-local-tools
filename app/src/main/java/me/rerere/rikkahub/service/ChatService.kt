@@ -720,6 +720,8 @@ class ChatService(
      */
     private suspend fun runTurn(session: ConversationSession, regenerateNodeId: Uuid? = null): TurnResult {
         val conversationId = session.id
+        // 本轮的任务对象：停止后立刻开的新一轮不能被旧任务的收尾改写状态
+        val selfJob = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
         session.replyMessageId.value = null
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
@@ -743,13 +745,7 @@ class ChatService(
             // 中途压缩把检查点插在回复之后；重新生成较早的消息时后面还有别的节点，不压缩
             val canCompress = regenerateNodeId == null || conversation.messageNodes.lastOrNull()?.id == regenerateNodeId
 
-            val baseTurn = requestFactory.createContext(settings, conversation)
-            // 只有会话开了「AI 生成」才把专家/专家团创建工具交给模型
-            val turn = if (baseTurn.expertCreator) {
-                baseTurn.copy(tools = baseTurn.tools + buildExpertCreatorTools(settingsStore))
-            } else {
-                baseTurn
-            }
+            val turn = requestFactory.createContext(settings, conversation)
             senderName = if (turn.assistant.useAssistantAvatar) {
                 turn.assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
             } else {
@@ -827,18 +823,22 @@ class ChatService(
             } finally {
                 // 兜底保存放到后台线程：长对话取消时整理消息和落库也不该卡住界面
                 withContext(Dispatchers.Default + NonCancellable) {
-                    session.processingStatus.value = null
-                    // 可能被取消了，或者意外结束，兜底保存
-                    val finished = session.finishGeneration()
-                    // 生成结束：取消 Live Update 通知，后台时发送完成通知
-                    appEventBus.emit(
-                        AppEvent.ChatGenerationEnded(
-                            conversationId = conversationId,
-                            senderName = senderName,
-                            contentPreview = finished.currentMessages.lastOrNull()
-                                ?.toText()?.take(50)?.trim() ?: "",
+                    val currentJob = session.getJob()
+                    // 停止后马上开了新一轮：旧任务的收尾不能动新一轮的状态（处理状态/思考块/通知）
+                    if (currentJob == null || currentJob === selfJob) {
+                        session.processingStatus.value = null
+                        // 可能被取消了，或者意外结束，兜底保存
+                        val finished = session.finishGeneration()
+                        // 生成结束：取消 Live Update 通知，后台时发送完成通知
+                        appEventBus.emit(
+                            AppEvent.ChatGenerationEnded(
+                                conversationId = conversationId,
+                                senderName = senderName,
+                                contentPreview = finished.currentMessages.lastOrNull()
+                                    ?.toText()?.take(50)?.trim() ?: "",
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -1323,48 +1323,60 @@ class ChatService(
         // 单专家直接模式只在恰好一位专家、没召唤团时有效，条件不满足一律当派发模式存
         val normalizedDirect = expertDirect && expertIds.size == 1 && expertTeamIds.isEmpty()
         val hasSummoned = expertIds.isNotEmpty() || expertTeamIds.isNotEmpty()
-        updateColumn(
-            conversationId = conversationId,
-            transform = {
-                it.copy(
-                    expertIds = expertIds,
-                    expertTeamIds = expertTeamIds,
-                    expertDirect = normalizedDirect,
-                    // 「AI 生成」与召唤的专家/团互斥：选了专家/团就关掉 AI 生成
-                    expertCreator = if (hasSummoned) false else it.expertCreator,
-                )
-            },
-            persist = {
-                conversationRepo.updateExperts(conversationId, expertIds, expertTeamIds, normalizedDirect)
-                if (hasSummoned) conversationRepo.updateExpertCreator(conversationId, false)
-            },
-        )
+        withLoadedSession(conversationId) { session ->
+            session.updateMetadata(
+                transform = { conv ->
+                    conv.copy(
+                        expertIds = expertIds,
+                        expertTeamIds = expertTeamIds,
+                        expertDirect = normalizedDirect,
+                        // 「AI 生成」与召唤的专家/团互斥：选了专家/团就关掉 AI 生成
+                        expertCreator = if (hasSummoned) false else conv.expertCreator,
+                    )
+                },
+                persist = { updated ->
+                    conversationRepo.updateExpertState(
+                        conversationId = session.id,
+                        expertIds = updated.expertIds,
+                        expertTeamIds = updated.expertTeamIds,
+                        expertDirect = updated.expertDirect,
+                        expertCreator = updated.expertCreator,
+                    )
+                },
+            )
+            if (!session.existsInDatabase) session.flush()
+        }
     }
 
     /** 开关当前会话的「AI 生成专家」工具（会话级，持久化）；与已召唤的专家/团互斥 */
     suspend fun updateExpertCreator(conversationId: Uuid, enabled: Boolean) {
-        updateColumn(
-            conversationId = conversationId,
-            transform = {
-                if (enabled) {
-                    // 开启 AI 生成时清空已召唤的专家/团，保证两者永远不会同时显示
-                    it.copy(
-                        expertCreator = true,
-                        expertIds = emptyList(),
-                        expertTeamIds = emptyList(),
-                        expertDirect = false,
+        withLoadedSession(conversationId) { session ->
+            session.updateMetadata(
+                transform = { conv ->
+                    if (enabled) {
+                        // 开启 AI 生成时清空已召唤的专家/团，保证两者永远不会同时显示
+                        conv.copy(
+                            expertCreator = true,
+                            expertIds = emptyList(),
+                            expertTeamIds = emptyList(),
+                            expertDirect = false,
+                        )
+                    } else {
+                        conv.copy(expertCreator = false)
+                    }
+                },
+                persist = { updated ->
+                    conversationRepo.updateExpertState(
+                        conversationId = session.id,
+                        expertIds = updated.expertIds,
+                        expertTeamIds = updated.expertTeamIds,
+                        expertDirect = updated.expertDirect,
+                        expertCreator = updated.expertCreator,
                     )
-                } else {
-                    it.copy(expertCreator = false)
-                }
-            },
-            persist = {
-                if (enabled) {
-                    conversationRepo.updateExperts(conversationId, emptyList(), emptyList(), false)
-                }
-                conversationRepo.updateExpertCreator(conversationId, enabled)
-            },
-        )
+                },
+            )
+            if (!session.existsInDatabase) session.flush()
+        }
     }
 
     suspend fun updateTitle(conversationId: Uuid, title: String) {
@@ -1641,7 +1653,8 @@ class ChatService(
         if (jobs.isEmpty()) return
         // 底层工具/网络取消可能很慢，最多等 2.5 秒收尾，避免停止后一直卡在生成状态
         jobs.forEach { job -> kotlinx.coroutines.withTimeoutOrNull(2500) { job.join() } }
-        if (session.isInitialized) finishInterruptedPendingTools(session)
+        // 停止期间用户可能已经开了新一轮，这时不能把新一轮末尾的待审批工具当旧的清掉
+        if (session.isInitialized && session.getJob() == null) finishInterruptedPendingTools(session)
     }
 }
 

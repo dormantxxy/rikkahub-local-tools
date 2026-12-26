@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -102,6 +103,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.BuiltinExperts
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.data.model.ExpertTeam
+import me.rerere.rikkahub.data.skills.ExpertSkillInfo
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.ui.pages.setting.ExpertEditorDialog
 import me.rerere.rikkahub.ui.pages.setting.TeamEditorDialog
@@ -215,7 +217,9 @@ fun ChatInput(
     var editingTeam by remember { mutableStateOf<ExpertTeam?>(null) }
     val skillManager: SkillManager = koinInject()
     val skillVersion by skillManager.expertSkillsVersion.collectAsState()
-    val expertSkills = remember(skillVersion) { skillManager.listExpertSkillInfos() }
+    val expertSkills by produceState(initialValue = emptyList<ExpertSkillInfo>(), skillVersion) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) { skillManager.listExpertSkillInfos() }
+    }
     val builtinExpertIds = remember { BuiltinExperts.experts.map { it.id }.toSet() }
     val builtinTeamIds = remember { BuiltinExperts.teams.map { it.id }.toSet() }
     val summonedExperts = remember(experts, summonedExpertIds) {

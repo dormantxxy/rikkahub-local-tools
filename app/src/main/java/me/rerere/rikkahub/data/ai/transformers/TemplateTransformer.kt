@@ -61,9 +61,11 @@ class TemplateTransformer(
 
 class AssistantTemplateLoader(private val settingsStore: SettingsStore) : Loader<String> {
     override fun getReader(cacheKey: String?): Reader? {
+        // 找不到助手（临时助手/刚好被删）也用默认模板兜底，绝不返回 null Reader：
+        // Pebble 会直接 NPE 在 Reader.close
         val content = settingsStore.settingsFlow.value.assistants
             .find { it.id.toString() == cacheKey }?.messageTemplate
-            ?: return null
+            ?: "{{ message }}"
         return StringReader(content)
     }
 

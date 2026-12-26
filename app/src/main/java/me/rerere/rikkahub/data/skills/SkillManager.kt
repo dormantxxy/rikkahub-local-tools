@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -94,7 +95,7 @@ class SkillManager(
         withContext(Dispatchers.IO) {
             runCatching {
                 val root = getExpertSkillsDir()
-                val stamp = System.currentTimeMillis()
+                val stamp = java.util.UUID.randomUUID().toString()
                 val temp = root.resolve(".install-$stamp.tmp")
                 val staging = root.resolve(".staging-$stamp.tmp")
                 temp.mkdirs()
@@ -127,7 +128,7 @@ class SkillManager(
                     } else if (!staging.renameTo(target)) {
                         error("安装失败：无法写入技能目录")
                     }
-                    _expertSkillsVersion.value += 1
+                    _expertSkillsVersion.update { it + 1 }
                     name
                 } finally {
                     temp.deleteRecursively()
@@ -141,7 +142,7 @@ class SkillManager(
     suspend fun uninstallExpertSkill(name: String): Boolean = withContext(Dispatchers.IO) {
         val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name) ?: return@withContext false
         val removed = dir.deleteRecursively()
-        if (removed) _expertSkillsVersion.value += 1
+        if (removed) _expertSkillsVersion.update { it + 1 }
         removed
     }
 

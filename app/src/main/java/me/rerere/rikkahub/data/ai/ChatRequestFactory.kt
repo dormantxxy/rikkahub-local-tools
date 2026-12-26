@@ -28,6 +28,7 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.buildExpertCreatorTools
 import me.rerere.rikkahub.data.ai.tools.buildExpertDispatchTool
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
@@ -47,6 +48,7 @@ import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.model.Assistant
@@ -113,6 +115,7 @@ class ChatRequestFactory(
     workspaceRepository: WorkspaceRepository,
     localTools: me.rerere.rikkahub.data.ai.tools.local.LocalTools,
     private val skillManager: me.rerere.rikkahub.data.skills.SkillManager,
+    private val settingsStore: SettingsStore,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -134,26 +137,28 @@ class ChatRequestFactory(
     suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
         val assistant = settings.getAssistantOf(conversation)
-        val model = settings.getChatModelOf(conversation)
-            ?: throw IllegalStateException("No chat model selected")
-        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
+        val conversationModel = settings.getChatModelOf(conversation)
         // 会话召唤了专家才注册 send_message，否则请求与普通对话完全一致
         // 专家团展开成成员：显示时只显示团名，派发时团内每位专家都可用
         val teams = settings.expertTeams.filter { it.id in conversation.expertTeamIds }
         val teamExpertIds = teams.flatMap { it.expertIds }.toSet()
         val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
+        // 开了「AI 生成」才追加创建专家/团的工具；放在这里让对话、压缩等所有请求前缀一致
+        val creatorTools = if (conversation.expertCreator) buildExpertCreatorTools(settingsStore) else emptyList()
 
         // 单专家直接聊：只召唤了一位专家、没召唤团，且会话选了直接模式 → 整个对话由该专家回复，
         // 不注册 send_message、不注入编排者提示词
         val directExpert = experts.singleOrNull()?.takeIf { conversation.expertDirect && teams.isEmpty() }
         if (directExpert != null) {
-            val expertModel = directExpert.chatModelId?.let { settings.findModelById(it) } ?: model
+            val expertModel = resolveExpertModel(settings, directExpert, conversationModel)
+                ?: throw IllegalStateException("No chat model selected")
+            val expertProvider = expertModel.findProvider(settings.providers) ?: error("Provider not found")
             val expertAssistant = assistant.asExpertAssistant(directExpert, expertModel)
             return ChatTurnContext(
                 settings = settings,
                 assistant = expertAssistant,
                 model = expertModel,
-                providerSetting = expertModel.findProvider(settings.providers) ?: provider,
+                providerSetting = expertProvider,
                 conversationId = conversation.id,
                 conversationSystemPrompt = conversation.customSystemPrompt,
                 workspaceCwd = conversation.workspaceCwd,
@@ -165,11 +170,13 @@ class ChatRequestFactory(
                     conversationId = conversation.id,
                     workspaceCwd = conversation.workspaceCwd,
                     extraSkills = kotlinx.coroutines.withContext(Dispatchers.IO) { skillManager.listExpertSkills() },
-                ),
+                ) + creatorTools,
                 expertCreator = conversation.expertCreator,
             )
         }
 
+        val model = conversationModel ?: throw IllegalStateException("No chat model selected")
+        val provider = model.findProvider(settings.providers) ?: error("Provider not found")
         val base = ChatTurnContext(
             settings = settings,
             assistant = assistant,
@@ -186,27 +193,24 @@ class ChatRequestFactory(
                 model = model,
                 conversationId = conversation.id,
                 workspaceCwd = conversation.workspaceCwd,
-            ),
+            ) + creatorTools,
             expertCreator = conversation.expertCreator,
         )
         if (experts.isEmpty()) return base
         val dispatchTool = buildExpertDispatchTool(experts) { expert, task ->
             runExpert(base, expert, task)
         }
-        return ChatTurnContext(
-            settings = base.settings,
-            assistant = base.assistant,
-            model = base.model,
-            providerSetting = base.providerSetting,
-            conversationId = base.conversationId,
-            conversationSystemPrompt = base.conversationSystemPrompt,
-            workspaceCwd = base.workspaceCwd,
-            memories = base.memories,
+        return base.copy(
             tools = base.tools + dispatchTool,
             experts = experts,
             teams = teams,
-            expertCreator = base.expertCreator,
         )
+    }
+
+    /** 专家配的模型：模型和 provider 都在才算数，否则回退会话模型（避免拿 A 家 model 去调 B 家接口） */
+    private fun resolveExpertModel(settings: Settings, expert: Expert, fallback: Model?): Model? {
+        val configured = expert.chatModelId?.let { settings.findModelById(it) }
+        return configured?.takeIf { it.findProvider(settings.providers) != null } ?: fallback
     }
 
     /** 专家的模型、提示词、工具子集、技能和深度思考套到会话助手上，子代理与单专家直接聊共用 */
@@ -233,9 +237,7 @@ class ChatRequestFactory(
      */
     private suspend fun runExpert(context: ChatTurnContext, expert: Expert, task: String): String {
         val settings = context.settings
-        val expertModel = expert.chatModelId
-            ?.let { settings.findModelById(it) }
-            ?: context.model
+        val expertModel = resolveExpertModel(settings, expert, context.model) ?: context.model
         val providerSetting = expertModel.findProvider(settings.providers)
             ?: context.providerSetting
         // 专家可以有自己的工具子集、模型、技能；没配置就沿用会话助手的

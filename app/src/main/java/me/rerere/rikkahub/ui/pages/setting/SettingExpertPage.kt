@@ -40,6 +40,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -131,7 +132,9 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     val installedVersion by skillManager.expertSkillsVersion.collectAsState()
-    val expertSkillInfos = remember(installedVersion) { skillManager.listExpertSkillInfos() }
+    val expertSkillInfos by produceState(initialValue = emptyList<me.rerere.rikkahub.data.skills.ExpertSkillInfo>(), installedVersion) {
+        value = withContext(Dispatchers.IO) { skillManager.listExpertSkillInfos() }
+    }
     val navController = me.rerere.rikkahub.ui.context.LocalNavController.current
 
     val builtinExpertIds = remember { BuiltinExperts.experts.map { it.id }.toSet() }
@@ -751,8 +754,14 @@ internal fun ExpertEditorDialog(
                             chatModelId = chatModelId,
                             reasoningLevel = reasoningLevel,
                             localTools = if (inheritTools) null else tools.toList(),
-                            // 只保留当前仍安装的技能，卸载过的不会被悄悄写回
-                            enabledSkills = skills.filter { name -> expertSkills.any { it.name == name } }.toSet(),
+                            // 只保留当前仍安装的技能，卸载过的不会被悄悄写回；
+                            // 技能列表为空（没装过或读取失败）时保留原勾选，避免静默清空
+                            enabledSkills = if (expertSkills.isEmpty()) {
+                                skills
+                            } else {
+                                val installedNames = expertSkills.map { it.name }.toSet()
+                                skills.filter { skillName -> skillName in installedNames }.toSet()
+                            },
                         )
                     )
                 },

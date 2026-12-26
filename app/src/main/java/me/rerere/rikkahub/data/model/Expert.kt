@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.rikkahub.data.ai.tools.local.LenientNullableLocalToolOptionListSerializer
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import kotlin.uuid.Uuid
 
@@ -27,7 +28,8 @@ data class Expert(
     val temperature: Float? = null,
     /** 专家自己的深度思考级别 */
     val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
-    /** null 表示继承会话助手的工具 */
+    /** null 表示继承会话助手的工具；未知类型（其他分支新增的工具）反序列化时丢弃，避免启动失败 */
+    @Serializable(with = LenientNullableLocalToolOptionListSerializer::class)
     val localTools: List<LocalToolOption>? = null,
     /**
      * 专家自己的技能集合；不配置就是没有技能，不继承会话助手的。

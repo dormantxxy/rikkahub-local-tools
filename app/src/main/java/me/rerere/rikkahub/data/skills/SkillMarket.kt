@@ -164,6 +164,7 @@ class SkillMarket(private val client: OkHttpClient) {
             val out = ByteArrayOutputStream(contentLength.coerceIn(0L, 1L shl 20).toInt())
             val buffer = okio.Buffer()
             var downloaded = 0L
+            var lastNotified = 0L
             val source = body.source()
             onProgress(0L, total)
             while (true) {
@@ -172,8 +173,13 @@ class SkillMarket(private val client: OkHttpClient) {
                 downloaded += read
                 if (downloaded > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
                 out.write(buffer.readByteArray())
-                onProgress(downloaded, total)
+                // 每 256KB 才回报一次进度，避免 20MB 的包触发上千次主线程状态更新
+                if (downloaded - lastNotified >= 256L * 1024 || (total > 0 && downloaded >= total)) {
+                    lastNotified = downloaded
+                    onProgress(downloaded, total)
+                }
             }
+            if (downloaded != lastNotified) onProgress(downloaded, total)
             out.toByteArray()
         }
     }

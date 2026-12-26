@@ -140,6 +140,7 @@ val appModule = module {
             workspaceRepository = get(),
             localTools = get(),
             skillManager = get(),
+            settingsStore = get(),
         )
     }
 

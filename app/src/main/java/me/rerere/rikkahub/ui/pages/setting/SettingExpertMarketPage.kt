@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -118,7 +119,9 @@ fun SettingExpertMarketPage() {
     var previewInstalled by remember { mutableStateOf<ExpertSkillInfo?>(null) }
 
     val installedVersion by skillManager.expertSkillsVersion.collectAsState()
-    val installedInfos = remember(installedVersion) { skillManager.listExpertSkillInfos() }
+    val installedInfos by produceState(initialValue = emptyList<ExpertSkillInfo>(), installedVersion) {
+        value = withContext(Dispatchers.IO) { skillManager.listExpertSkillInfos() }
+    }
     val installedIds = remember(installedInfos) { installedInfos.mapNotNull { it.marketId }.toSet() }
     val installedNameByMarketId = remember(installedInfos) {
         installedInfos.mapNotNull { info -> info.marketId?.let { it to info.name } }.toMap()
@@ -189,12 +192,17 @@ fun SettingExpertMarketPage() {
         detailLoading = true
         detail = null
         scope.launch {
-            val result = runCatching { market.detail(item.id) }
-            if (request != detailRequest) return@launch
-            result
-                .onSuccess { detail = it }
-                .onFailure { message = it.message ?: "详情加载失败" }
-            detailLoading = false
+            try {
+                val loaded = market.detail(item.id)
+                if (request != detailRequest) return@launch
+                detail = loaded
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (request == detailRequest) message = e.message ?: "详情加载失败"
+            } finally {
+                if (request == detailRequest) detailLoading = false
+            }
         }
     }
 
@@ -204,29 +212,37 @@ fun SettingExpertMarketPage() {
         downloadFraction = 0f
         installStage = "下载中…"
         scope.launch {
-            val result = runCatching {
-                val bytes = market.download(item.id) { loaded, totalBytes ->
-                    withContext(Dispatchers.Main) {
-                        downloadFraction = if (totalBytes > 0) {
-                            (loaded.toFloat() / totalBytes).coerceIn(0f, 1f)
-                        } else {
-                            null
+            val result: Result<String> = try {
+                Result.success(
+                    run {
+                        val bytes = market.download(item.id) { loaded, totalBytes ->
+                            withContext(Dispatchers.Main) {
+                                downloadFraction = if (totalBytes > 0) {
+                                    (loaded.toFloat() / totalBytes).coerceIn(0f, 1f)
+                                } else {
+                                    null
+                                }
+                            }
                         }
+                        withContext(Dispatchers.Main) {
+                            installStage = "解压安装中…"
+                            downloadFraction = null
+                        }
+                        skillManager.installExpertSkill(
+                            zipBytes = bytes,
+                            meta = ExpertSkillMarketMeta(
+                                id = item.id,
+                                name = item.name.text(),
+                                description = skill.description.text(),
+                                domain = skill.domain,
+                            ),
+                        ).getOrThrow()
                     }
-                }
-                withContext(Dispatchers.Main) {
-                    installStage = "解压安装中…"
-                    downloadFraction = null
-                }
-                skillManager.installExpertSkill(
-                    zipBytes = bytes,
-                    meta = ExpertSkillMarketMeta(
-                        id = item.id,
-                        name = item.name.text(),
-                        description = skill.description.text(),
-                        domain = skill.domain,
-                    ),
-                ).getOrThrow()
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
             message = result.fold(
                 onSuccess = { "已安装：${item.name.text()}" },
@@ -469,7 +485,7 @@ fun SettingExpertMarketPage() {
                                     EmptyCard("还没有安装技能，右滑回市场逛一逛")
                                 }
                             }
-                            items(installedInfos, key = { it.name }) { info ->
+                            items(installedInfos) { info ->
                                 InstalledCard(
                                     info = info,
                                     busy = busyId == "skill:${info.name}",

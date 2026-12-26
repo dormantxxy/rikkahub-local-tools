@@ -8,6 +8,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import me.rerere.rikkahub.data.model.Expert
 
 /** 派发给专家的结果正文上限，超出部分截断：主对话只需要结论，不需要专家的整段过程 */
@@ -67,11 +68,13 @@ fun buildExpertDispatchTool(
 
             else -> {
                 val raw = runExpert(expert, message).trim()
-                val text = if (raw.length > MAX_EXPERT_RESULT_CHARS) {
-                    raw.take(MAX_EXPERT_RESULT_CHARS) + "\n…（结果过长，已截断）"
+                val truncated = if (raw.length > MAX_EXPERT_RESULT_CHARS) {
+                    raw.take(MAX_EXPERT_RESULT_CHARS).replaceLoneSurrogates() + "\n…（结果过长，已截断）"
                 } else {
-                    raw
+                    raw.replaceLoneSurrogates()
                 }
+                // 专家结果正文里若出现闭合标签，转义掉，防止把标签提前闭合
+                val text = truncated.replace("</expert_result>", "&lt;/expert_result&gt;")
                 listOf(
                     UIMessagePart.Text(
                         buildString {

@@ -126,11 +126,9 @@ interface ConversationDAO {
     @Query("UPDATE conversationentity SET suggestions = :chatSuggestions WHERE id = :id")
     suspend fun updateChatSuggestions(id: String, chatSuggestions: String)
 
-    @Query("UPDATE conversationentity SET expert_ids = :expertIds, expert_team_ids = :expertTeamIds, expert_direct = :expertDirect WHERE id = :id")
-    suspend fun updateExperts(id: String, expertIds: String, expertTeamIds: String, expertDirect: Boolean)
-
-    @Query("UPDATE conversationentity SET expert_creator = :expertCreator WHERE id = :id")
-    suspend fun updateExpertCreator(id: String, expertCreator: Boolean)
+    /** 四个专家相关列一条语句写完，保证「AI 生成」与召唤专家互斥不会停在半路 */
+    @Query("UPDATE conversationentity SET expert_ids = :expertIds, expert_team_ids = :expertTeamIds, expert_direct = :expertDirect, expert_creator = :expertCreator WHERE id = :id")
+    suspend fun updateExpertState(id: String, expertIds: String, expertTeamIds: String, expertDirect: Boolean, expertCreator: Boolean)
 
     @Query(
         "UPDATE conversationentity SET config = :config, mode_injection_ids = :modeInjectionIds, lorebook_ids = :lorebookIds, workspace_cwd = :workspaceCwd WHERE id = :id"

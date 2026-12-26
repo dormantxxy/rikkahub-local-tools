@@ -499,8 +499,11 @@ class ConversationRepository(
             customSystemPrompt = conversationEntity.customSystemPrompt.ifEmpty { null },
             modeInjectionIds = JsonInstant.decodeFromString(conversationEntity.modeInjectionIds),
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
-            expertIds = JsonInstant.decodeFromString(conversationEntity.expertIds),
-            expertTeamIds = JsonInstant.decodeFromString(conversationEntity.expertTeamIds),
+            // 列里的 JSON 万一被写坏，也不能让整个会话打不开
+            expertIds = runCatching { JsonInstant.decodeFromString<List<Uuid>>(conversationEntity.expertIds) }
+                .getOrDefault(emptyList()),
+            expertTeamIds = runCatching { JsonInstant.decodeFromString<List<Uuid>>(conversationEntity.expertTeamIds) }
+                .getOrDefault(emptyList()),
             expertDirect = conversationEntity.expertDirect,
             expertCreator = conversationEntity.expertCreator,
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
@@ -552,25 +555,19 @@ class ConversationRepository(
         conversationDAO.updateCustomSystemPrompt(conversationId.toString(), customSystemPrompt ?: "")
     }
 
-    /** 当前对话召唤的专家、专家团与单专家模式，只更新这三列，不重写消息节点 */
-    suspend fun updateExperts(
+    /** 当前对话的专家、专家团、单专家模式与 AI 生成开关，一条语句更新这四列，不重写消息节点 */
+    suspend fun updateExpertState(
         conversationId: Uuid,
         expertIds: List<Uuid>,
         expertTeamIds: List<Uuid>,
         expertDirect: Boolean,
+        expertCreator: Boolean,
     ) {
-        conversationDAO.updateExperts(
+        conversationDAO.updateExpertState(
             id = conversationId.toString(),
             expertIds = JsonInstant.encodeToString(expertIds),
             expertTeamIds = JsonInstant.encodeToString(expertTeamIds),
             expertDirect = expertDirect,
-        )
-    }
-
-    /** 打开/关闭该会话的「AI 生成专家」工具，只更新这一列 */
-    suspend fun updateExpertCreator(conversationId: Uuid, expertCreator: Boolean) {
-        conversationDAO.updateExpertCreator(
-            id = conversationId.toString(),
             expertCreator = expertCreator,
         )
     }

@@ -53,6 +53,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
     val validModeInjectionIds = settings.modeInjections.map { it.id }.toSet()
     val validLorebookIds = settings.lorebooks.map { it.id }.toSet()
     val validQuickMessageIds = settings.quickMessages.map { it.id }.toSet()
+    val validExpertIds = settings.experts.mapTo(HashSet()) { it.id }
     val validModelIds by lazy { settings.providers.flatMap { it.models }.mapTo(HashSet()) { it.id } }
     val asrProviders = settings.asrProviders.distinctBy { it.id }
     return settings.copy(
@@ -93,6 +94,13 @@ internal fun Settings.withoutInvalidReferences(): Settings {
         modeInjections = settings.modeInjections.distinctBy { it.id },
         lorebooks = settings.lorebooks.distinctBy { it.id },
         quickMessages = settings.quickMessages.distinctBy { it.id },
+        experts = settings.experts.distinctBy { it.id },
+        expertTeams = settings.expertTeams.distinctBy { it.id }.map { team ->
+            team.copy(
+                // 过滤掉不存在/重复的成员，避免团引用到已删除的专家
+                expertIds = team.expertIds.filter { it in validExpertIds }.distinct(),
+            )
+        },
     )
 }
 

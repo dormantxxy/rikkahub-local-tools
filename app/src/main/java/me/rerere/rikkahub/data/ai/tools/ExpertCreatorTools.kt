@@ -1,11 +1,10 @@
-package me.rerere.rikkahub.service
+package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
@@ -16,12 +15,16 @@ import me.rerere.rikkahub.data.model.ExpertTeam
 import kotlin.uuid.Uuid
 
 private const val DEFAULT_EXPERT_ICON = "users"
+private const val MAX_NAME_LENGTH = 80
+
+private fun JsonObject.str(key: String): String =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
 /**
  * 「AI 生成专家」开启时才注册的两个工具：模型按用户要求创建专家 / 专家团，效果和手动新建一样。
  *
  * 只写进设置里的专家 / 专家团列表，不自动选中：用户在召唤面板里勾选后才进入当前对话、暴露给模型。
- * 未开启时不调用本函数，任何相关工具与提示都不会出现在请求里。
+ * 未开启时不会调用本函数，任何相关工具与提示都不会出现在请求里。
  */
 internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
     fun errorText(message: String): List<UIMessagePart> =
@@ -35,7 +38,7 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
         description = """
             新建一个专家并加入专家列表（等同用户手动新建）。用户要求生成/创建专家时调用，可以连续调用任意多次。
             name 为专家名称；description 是简短介绍；systemPrompt 写该专家的角色、做事方式与输出要求；
-            icon 可选（传英文图标标识，不传用默认图标）。
+            icon 可选（传英文图标标识，不传用默认图标）。同名专家已存在时不会重复创建，直接返回已有的。
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(
@@ -61,24 +64,45 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
             )
         },
         execute = { args ->
-            val obj = args.jsonObject
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            if (name.isBlank()) {
-                errorText("name 不能为空")
+            val obj = args as? JsonObject
+            if (obj == null) {
+                errorText("参数必须是 JSON 对象")
             } else {
-                val description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val systemPrompt = obj["systemPrompt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val icon = obj["icon"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                    .ifBlank { DEFAULT_EXPERT_ICON }
-                val expert = Expert(
-                    id = Uuid.random(),
-                    name = name,
-                    icon = icon,
-                    description = description,
-                    systemPrompt = systemPrompt,
-                )
-                settingsStore.update { it.copy(experts = it.experts + expert) }
-                resultText("已创建专家「$name」（expert_id=${expert.id}），已加入专家列表，未自动选中。")
+                val name = obj.str("name").take(MAX_NAME_LENGTH)
+                if (name.isBlank()) {
+                    errorText("name 不能为空")
+                } else {
+                    val description = obj.str("description")
+                    val systemPrompt = obj.str("systemPrompt")
+                    val icon = obj.str("icon").ifBlank { DEFAULT_EXPERT_ICON }
+                    var created: Expert? = null
+                    var existing: Expert? = null
+                    settingsStore.update { settings ->
+                        val dup = settings.experts.firstOrNull {
+                            it.name.isNotBlank() && it.name.equals(name, ignoreCase = true)
+                        }
+                        if (dup != null) {
+                            existing = dup
+                            settings
+                        } else {
+                            val expert = Expert(
+                                id = Uuid.random(),
+                                name = name,
+                                icon = icon,
+                                description = description,
+                                systemPrompt = systemPrompt,
+                            )
+                            created = expert
+                            settings.copy(experts = settings.experts + expert)
+                        }
+                    }
+                    val made = created
+                    if (made != null) {
+                        resultText("已创建专家「$name」（expert_id=${made.id}），已加入专家列表，未自动选中。")
+                    } else {
+                        resultText("专家「$name」已存在（expert_id=${existing?.id}），没有重复创建。")
+                    }
+                }
             }
         },
     )
@@ -88,7 +112,7 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
         description = """
             新建一个专家团并加入专家团列表（等同用户手动新建）。用户要求生成/创建专家团时调用，可以连续调用任意多次。
             name 为团名；description 是简介；leadPrompt 是主理人的工作流程/团队规则；
-            members 至少一位成员，每位成员可传已有专家的 expert_id，或直接给 name/description/systemPrompt（会自动新建为专家）、icon 可选。
+            members 至少一位成员，每位成员可传已有专家的 expert_id（或已有专家名），或直接给 name/description/systemPrompt（会自动新建为专家）、icon 可选。
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(
@@ -127,16 +151,18 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
             )
         },
         execute = { args ->
-            val obj = args.jsonObject
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            val members = obj["members"] as? JsonArray ?: JsonArray(emptyList())
-            if (name.isBlank()) {
+            val obj = args as? JsonObject
+            val name = obj?.str("name")?.take(MAX_NAME_LENGTH).orEmpty()
+            val members = obj?.get("members") as? JsonArray ?: JsonArray(emptyList())
+            if (obj == null) {
+                errorText("参数必须是 JSON 对象")
+            } else if (name.isBlank()) {
                 errorText("name 不能为空")
             } else if (members.isEmpty()) {
                 errorText("members 不能为空，至少给一位成员")
             } else {
-                val description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val leadPrompt = obj["leadPrompt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val description = obj.str("description")
+                val leadPrompt = obj.str("leadPrompt")
                 val currentSettings = settingsStore.settingsFlow.value
                 val memberIds = mutableListOf<Uuid>()
                 val newExperts = mutableListOf<Expert>()
@@ -144,15 +170,15 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
 
                 for (raw in members) {
                     val memberObj = raw as? JsonObject ?: continue
-                    val expertId = memberObj["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                    val memberName = memberObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                    val expertId = memberObj.str("expert_id")
+                    val memberName = memberObj.str("name").take(MAX_NAME_LENGTH)
+                    // 查找范围包含本次调用里刚新建的成员，避免同一批同名成员造出重复专家
+                    val pool = currentSettings.experts + newExperts
                     val existing = when {
-                        expertId.isNotBlank() -> currentSettings.experts.firstOrNull { it.id.toString() == expertId }
-                            ?: currentSettings.experts.firstOrNull {
-                                it.name.isNotBlank() && it.name.equals(expertId, ignoreCase = true)
-                            }
+                        expertId.isNotBlank() -> pool.firstOrNull { it.id.toString() == expertId }
+                            ?: pool.firstOrNull { it.name.isNotBlank() && it.name.equals(expertId, ignoreCase = true) }
 
-                        memberName.isNotBlank() -> currentSettings.experts.firstOrNull {
+                        memberName.isNotBlank() -> pool.firstOrNull {
                             it.name.isNotBlank() && it.name.equals(memberName, ignoreCase = true)
                         }
 
@@ -169,10 +195,9 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                     val member = Expert(
                         id = Uuid.random(),
                         name = memberName,
-                        icon = memberObj["icon"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                            .ifBlank { DEFAULT_EXPERT_ICON },
-                        description = memberObj["description"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
-                        systemPrompt = memberObj["systemPrompt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim(),
+                        icon = memberObj.str("icon").ifBlank { DEFAULT_EXPERT_ICON },
+                        description = memberObj.str("description"),
+                        systemPrompt = memberObj.str("systemPrompt"),
                     )
                     newExperts += member
                     memberIds += member.id
@@ -191,8 +216,8 @@ internal fun buildExpertCreatorTools(settingsStore: SettingsStore): List<Tool> {
                     )
                     settingsStore.update { settings ->
                         settings.copy(
-                            experts = settings.experts + newExperts,
-                            expertTeams = settings.expertTeams + team,
+                            experts = (settings.experts + newExperts).distinctBy { it.id },
+                            expertTeams = (settings.expertTeams + team).distinctBy { it.id },
                         )
                     }
                     resultText(
