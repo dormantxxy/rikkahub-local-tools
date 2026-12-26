@@ -81,7 +81,7 @@ fun SettingExpertMarketPage() {
     var category by remember { mutableStateOf<String?>(null) }
     var onlyInstalled by remember { mutableStateOf(false) }
     var categories by remember { mutableStateOf<List<SkillMarket.Category>>(emptyList()) }
-    var items by remember { mutableStateOf<List<SkillMarket.Item>>(emptyList()) }
+    var marketItems by remember { mutableStateOf<List<SkillMarket.Item>>(emptyList()) }
     var total by remember { mutableStateOf(0) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -110,7 +110,7 @@ fun SettingExpertMarketPage() {
         error = null
         runCatching { market.search(query = query.trim(), category = category) }
             .onSuccess { page ->
-                items = page.items
+                marketItems = page.items
                 total = page.total
                 nextCursor = page.nextCursor
             }
@@ -125,7 +125,7 @@ fun SettingExpertMarketPage() {
         scope.launch {
             runCatching { market.search(query = query.trim(), category = category, cursor = cursor) }
                 .onSuccess { page ->
-                    items = items + page.items
+                    marketItems = marketItems + page.items
                     nextCursor = page.nextCursor
                 }
                 .onFailure { message = it.message ?: "加载更多失败" }
@@ -341,7 +341,7 @@ fun SettingExpertMarketPage() {
                         EmptyCard("加载失败：${error}\n检查网络后再试一次。")
                     }
                 }
-                items(items, key = { it.id }) { item ->
+                items(marketItems, key = { it.id }) { item ->
                     val installed = item.id in installedIds
                     SkillCard(
                         item = item,
