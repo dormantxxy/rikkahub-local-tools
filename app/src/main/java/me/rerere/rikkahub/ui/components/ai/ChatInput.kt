@@ -503,7 +503,6 @@ fun ChatInput(
             initial = expert,
             isNew = false,
             canEditIcon = expert.id !in builtinExpertIds,
-            canEditIdentity = expert.id !in builtinExpertIds,
             expertSkills = expertSkills,
             providers = settings.providers,
             onDismiss = { editingExpert = null },
@@ -521,7 +520,6 @@ fun ChatInput(
             initial = team,
             isNew = false,
             canEditIcon = team.id !in builtinTeamIds,
-            canEditIdentity = team.id !in builtinTeamIds,
             experts = experts,
             onDismiss = { editingTeam = null },
             onSave = { updated ->

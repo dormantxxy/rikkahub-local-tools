@@ -289,7 +289,6 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             initial = editingExpert ?: Expert(icon = DEFAULT_ICON_KEY),
             isNew = editingExpert == null,
             canEditIcon = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
-            canEditIdentity = editingExpert?.let { it.id !in builtinExpertIds } ?: true,
             expertSkills = expertSkillInfos,
             providers = settings.providers,
             onDismiss = {
@@ -318,7 +317,6 @@ fun SettingExpertPage(vm: SettingVM = koinViewModel()) {
             initial = editingTeam ?: ExpertTeam(icon = DEFAULT_ICON_KEY),
             isNew = editingTeam == null,
             canEditIcon = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
-            canEditIdentity = editingTeam?.let { it.id !in builtinTeamIds } ?: true,
             experts = experts,
             onDismiss = {
                 creatingTeam = false
@@ -592,7 +590,6 @@ internal fun ExpertEditorDialog(
     initial: Expert,
     isNew: Boolean,
     canEditIcon: Boolean,
-    canEditIdentity: Boolean = true,
     expertSkills: List<me.rerere.rikkahub.data.skills.ExpertSkillInfo>,
     providers: List<ProviderSetting>,
     onDismiss: () -> Unit,
@@ -647,19 +644,11 @@ internal fun ExpertEditorDialog(
                     )
                 }
 
-                if (!canEditIdentity) {
-                    Text(
-                        text = "内置专家：名称、描述和提示词不可修改",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称") },
                     singleLine = true,
-                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -667,7 +656,6 @@ internal fun ExpertEditorDialog(
                     onValueChange = { description = it },
                     label = { Text("一句话描述，编排者据此决定派给谁") },
                     minLines = 2,
-                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -675,7 +663,6 @@ internal fun ExpertEditorDialog(
                     onValueChange = { systemPrompt = it },
                     label = { Text("系统提示词（专家自己的角色与要求）") },
                     minLines = 4,
-                    enabled = canEditIdentity,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 200.dp),
@@ -840,7 +827,6 @@ internal fun TeamEditorDialog(
     initial: ExpertTeam,
     isNew: Boolean,
     canEditIcon: Boolean,
-    canEditIdentity: Boolean = true,
     experts: List<Expert>,
     onDismiss: () -> Unit,
     onSave: (ExpertTeam) -> Unit,
@@ -883,26 +869,17 @@ internal fun TeamEditorDialog(
                     )
                 }
 
-                if (!canEditIdentity) {
-                    Text(
-                        text = "内置专家团：名称、描述和主理人提示词不可修改",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("名称") },
                     singleLine = true,
-                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
                     label = { Text("描述") },
-                    enabled = canEditIdentity,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -913,7 +890,6 @@ internal fun TeamEditorDialog(
                         Text("例：先做工作流路由，再按 产品→设计→实现→测试 派发；每阶段检查产出，不合格退回重做")
                     },
                     minLines = 4,
-                    enabled = canEditIdentity,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 180.dp),
