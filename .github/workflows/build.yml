@@ -116,9 +116,16 @@ jobs:
       - name: Grant execute permission
         run: chmod +x gradlew
 
-      - name: Compute build number
+      - name: Compute build number and version
         run: |
+          VERSION_NAME=$(grep -oE 'versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::versionName not found in app/build.gradle.kts"
+            exit 1
+          fi
+          echo "RIKKAHUB_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "RIKKAHUB_BUILD_NUMBER=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "version=$VERSION_NAME build=${{ github.run_number }} commit=${{ github.sha }}"
 
       - name: Build GitHub release APK (R8)
         env:
@@ -128,18 +135,19 @@ jobs:
       - name: Package current source
         run: |
           set -e
-          git archive --format=zip --prefix=dormantxxy-rikkahub-local-tools-${GITHUB_SHA}/ -o "source-v3.1.1-build${RIKKAHUB_BUILD_NUMBER}.zip" HEAD
+          git archive --format=zip --prefix=dormantxxy-rikkahub-local-tools-${GITHUB_SHA}/ -o "source-${RIKKAHUB_VERSION_NAME}-build${RIKKAHUB_BUILD_NUMBER}.zip" HEAD
 
       - name: Publish Release (new tag every build)
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.1-build${{ env.RIKKAHUB_BUILD_NUMBER }}
-          name: RikkaHub 3.1.1 build${{ env.RIKKAHUB_BUILD_NUMBER }}
+          tag_name: v${{ env.RIKKAHUB_VERSION_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}
+          target_commitish: ${{ github.sha }}
+          name: RikkaHub ${{ env.RIKKAHUB_VERSION_NAME }} build${{ env.RIKKAHUB_BUILD_NUMBER }}
           body_path: RELEASE_NOTES.txt
           prerelease: false
           make_latest: true
           overwrite_files: true
           files: |
             app/build/outputs/apk/github/release/*.apk
-            source-v3.1.1-build${{ env.RIKKAHUB_BUILD_NUMBER }}.zip
+            source-${{ env.RIKKAHUB_VERSION_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}.zip
