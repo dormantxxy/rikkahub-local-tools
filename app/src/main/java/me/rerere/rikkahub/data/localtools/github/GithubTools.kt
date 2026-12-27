@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -106,7 +107,7 @@ object GithubTools {
                         val sha = if (from.isNotBlank()) from else {
                             val info = c.call("GET", c.path("repos", repo))
                             if (!info.ok) return@tool info.body
-                            val defBranch = info.json.obj()?.str("default_branch").ifBlank { "main" }
+                            val defBranch = info.json.obj()?.str("default_branch") ?: "main"
                             val head = c.call("GET", c.path("repos", repo, "git", "ref", "heads", defBranch))
                             if (!head.ok) return@tool head.body
                             head.json.obj()?.obj("object")?.str("sha") ?: return@tool "无法获取默认分支 sha"
@@ -868,22 +869,28 @@ object GithubTools {
                 if (remoteSha != baseSha) {
                     return@tool "base_sha 不匹配：远端 head=$remoteSha，你提交的 base_sha=$baseSha，未提交。请重新读取最新状态后再试"
                 }
+                val blobShas = mutableListOf<Pair<String, String>>()
+                for (f in files) {
+                    val fo = f.jsonObject ?: continue
+                    val path = fo.get("path")?.jsonPrimitive?.content ?: continue
+                    val content = fo.get("content")?.jsonPrimitive?.content ?: continue
+                    if (path.contains("..")) continue
+                    if (content.toByteArray().size > 1024 * 1024) return@tool "文件 $path 超过单文件 1MB 限制，未提交"
+                    val blob = c.call("POST", c.path("repos", repo, "git", "blobs"), body = buildJsonObject {
+                        put("content", Base64.getEncoder().encodeToString(content.toByteArray()))
+                        put("encoding", "base64")
+                    })
+                    val blobSha = blob.json.obj()?.str("sha") ?: return@tool "blob 创建失败: $path ${blob.body.take(120)}"
+                    blobShas.add(path to blobSha)
+                }
+                if (blobShas.isEmpty()) return@tool "files 里没有有效文件（path/content 缺失或路径非法）"
                 val treeItems = buildJsonArray {
-                    files.forEach { f ->
-                        val fo = f.jsonObject ?: return@forEach
-                        val path = fo.get("path")?.jsonPrimitive?.content ?: return@forEach
-                        val content = fo.get("content")?.jsonPrimitive?.content ?: return@forEach
-                        if (path.contains("..")) return@forEach
-                        val blob = c.call("POST", c.path("repos", repo, "git", "blobs"), body = buildJsonObject {
-                            put("content", Base64.getEncoder().encodeToString(content.toByteArray()))
-                            put("encoding", "base64")
-                        })
-                        val blobSha = blob.json.obj()?.str("sha") ?: return@tool "blob 创建失败: $path ${blob.body.take(120)}"
+                    blobShas.forEach { (p, sha) ->
                         add(buildJsonObject {
-                            put("path", path)
+                            put("path", p)
                             put("mode", "100644")
                             put("type", "blob")
-                            put("sha", blobSha)
+                            put("sha", sha)
                         })
                     }
                 }

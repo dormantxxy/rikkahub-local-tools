@@ -95,6 +95,8 @@ data class Settings(
     val webServerLocalhostOnly: Boolean = false,
     val backupReminderConfig: BackupReminderConfig = BackupReminderConfig(),
     val sponsorAlertDismissedAt: Int = 0,
+    /** GitHub 访问令牌（明文本机存储）；为空时 GitHub 工具不注册 */
+    val githubToken: String = "",
 ) {
     companion object {
         // 构造一个用于初始化的settings, 但它不能用于保存，防止使用初始值存储
@@ -215,8 +217,6 @@ data class DisplaySetting(
     val conversationSortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
     /** 发送前把较早的大块工具输出换成一行占位，节省令牌 */
     val pruneToolOutputs: Boolean = true,
-    /** GitHub 访问令牌（明文本机存储）；为空时 GitHub 工具不注册 */
-    val githubToken: String = "",
 )
 
 @Serializable

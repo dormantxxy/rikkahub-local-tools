@@ -11,6 +11,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.SocketTimeoutException
@@ -33,7 +34,7 @@ class GithubClient(
         private const val ACCEPT = "application/vnd.github+json"
         private const val API_VERSION = "2022-11-28"
         private const val MAX_OUTPUT_CHARS = 8192
-        private const val REPO_REGEX = "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        private val REPO_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
         private val HTTP = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -61,6 +62,7 @@ class GithubClient(
     }
 
     fun token(): String = tokenProvider().trim()
+    fun workDir(): String = workDirProvider()
 
     /** 归一化 repo：接受 owner/name、owner/name.git、github.com/owner/name 与完整 URL。 */
     fun parseRepo(input: String): String {
@@ -306,7 +308,7 @@ class GithubClient(
             .url(url + "?name=${URLEncoder.encode(name, "UTF-8")}")
             .header("Accept", ACCEPT)
             .header("Authorization", "Bearer $token")
-            .post(file.toRequestBody(media))
+            .post(file.asRequestBody(media))
             .build()
         return try {
             HTTP.newCall(request).execute().use { resp ->
