@@ -1338,6 +1338,8 @@ class ChatService(
         val hasSummoned = expertIds.isNotEmpty() || expertTeamIds.isNotEmpty()
         // 差集计算与提交：先读最新会话状态，updateMetadata 提交成功后才应用取消与台账（失败不误伤）
         var removedExpertIds: Set<Uuid> = emptySet()
+        // 新召唤清单（含团成员）提到块外：提交成功后要按它清台账，重新召唤的团成员也得清
+        var newSummonedIds: Set<Uuid> = emptySet()
         var directExpertRemoved = false
         var hadActiveJob = false
         withLoadedSession(conversationId) { session ->
@@ -1351,6 +1353,7 @@ class ChatService(
             val newSummoned = expertIds.toSet() + settings.expertTeams
                 .filter { it.id in expertTeamIds }.flatMap { it.expertIds }
             removedExpertIds = oldSummoned - newSummoned
+            newSummonedIds = newSummoned
 
             // 直接聊专家被移除/切换 = 立即停止当前生成（专家没了，继续输出没有意义）
             directExpertRemoved = before.expertDirect &&
@@ -1386,7 +1389,8 @@ class ChatService(
         removedExpertIds.forEach { id ->
             removalLedger.markRemoved(conversationId, id, settingsStore.settingsFlow.value.experts.firstOrNull { it.id == id }?.name ?: "未知专家")
         }
-        expertIds.toSet().forEach { removalLedger.clear(conversationId, it) }
+        // 新召唤清单全量清台账：含团成员（只清 expertIds 会让团成员永远留在台账里，永久不可派发）
+        newSummonedIds.forEach { removalLedger.clear(conversationId, it) }
         // 直接聊专家被移除且确有在途任务：等同停止生成（保留已生成部分），主轮立即收尾
         if (directExpertRemoved && hadActiveJob) {
             stopGeneration(conversationId)

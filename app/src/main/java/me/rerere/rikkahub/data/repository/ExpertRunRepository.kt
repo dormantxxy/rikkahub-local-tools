@@ -98,9 +98,27 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         }
     }
 
+    /**
+     * 给非运行中的记录补齐步骤 finishedAt。
+     *
+     * 孤儿清理（[ExpertRunDAO.interruptRunning]）只改行级 status/finishedAt，stepsJson 原样不动，
+     * 最后一条思考步骤的 finishedAt 仍是 null：详情页按 `finishedAt == null` 判定仍在运行
+     * （ChatMessageReasoning 的 loading），计时会一直加下去。读库时按记录自身的 finishedAt 补齐，
+     * 纯展示层归一化、不回写库；steps 解析失败时为空表，直接原样返回。
+     */
+    private fun List<ExpertRunStep>.fillTerminalFinishedAt(recordFinishedAt: Long?): List<ExpertRunStep> {
+        if (none { it.finishedAt == null }) return this
+        val fallback = recordFinishedAt ?: System.currentTimeMillis()
+        return map { step ->
+            // maxOf：老记录里 startedAt 可能晚于记录完成时间，避免算出负耗时
+            if (step.finishedAt != null) step else step.copy(finishedAt = maxOf(fallback, step.startedAt))
+        }
+    }
+
     companion object {
         private const val TAG = "ExpertRunRepository"
         private const val ERROR_ORPHAN = "应用退出导致任务中断"
+        private const val STATUS_RUNNING = "running"
     }
 
     private fun ExpertRun.toEntity() = ExpertRunEntity(
@@ -127,7 +145,9 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         status = status,
         steps = runCatching { json.decodeFromString<List<ExpertRunStep>>(stepsJson) }
             .onFailure { Log.w(TAG, "decode steps of expert run $id failed", it) }
-            .getOrDefault(emptyList()),
+            .getOrDefault(emptyList())
+            // 非运行中的记录步骤必须都有 finishedAt，否则详情页思考条会无限计时
+            .let { steps -> if (status == STATUS_RUNNING) steps else steps.fillTerminalFinishedAt(finishedAt) },
         error = error,
         createdAt = createdAt,
         finishedAt = finishedAt,
