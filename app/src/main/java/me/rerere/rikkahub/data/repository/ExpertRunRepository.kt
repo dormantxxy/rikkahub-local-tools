@@ -7,6 +7,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -27,9 +28,15 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         kotlinx.coroutines.SupervisorJob() + Dispatchers.Default,
     )
 
+    // 启动孤儿清理完成屏障：首个 save 必须等清理做完，避免把活跃 run 误标为中断
+    private val orphanCleanupDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+
     init {
         // 启动孤儿清理：进程死亡后 DB 里残留的 running 记录标记为已中断（绝不恢复执行）
-        cleanupScope.launch { interruptOrphans() }
+        cleanupScope.launch {
+            interruptOrphans()
+            orphanCleanupDone.complete(Unit)
+        }
     }
     private val json = Json {
         ignoreUnknownKeys = true
@@ -59,8 +66,9 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         }
     }
 
-    /** 运行开始时用：内存实时状态 + 立即落库 */
+    /** 运行开始时用：等孤儿清理完成后，内存实时状态 + 立即落库 */
     suspend fun save(run: ExpertRun) {
+        orphanCleanupDone.await()
         publishActive(run)
         persist(run)
     }
@@ -74,6 +82,8 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
             runCatching { dao.upsert(run.toEntity()) }
                 .onFailure { Log.w(TAG, "finish expert run ${run.id} failed", it) }
         }
+        // 立即发布终态（3 秒缓冲期内详情页显示终态而不是残留的运行中快照），随后移出活跃表
+        publishActive(run)
         cleanupScope.launch {
             delay(3000)
             _activeRuns.update { it - run.id }

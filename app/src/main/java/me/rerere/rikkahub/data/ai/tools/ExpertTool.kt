@@ -37,7 +37,9 @@ fun buildExpertDispatchTool(
     runExpert: suspend (toolCallId: String, expert: Expert, task: String) -> String,
 ): Tool {
     suspend fun handle(toolCallId: String, args: JsonElement): List<UIMessagePart> {
-        val obj = args.jsonObject
+        val obj = runCatching { args.jsonObject }.getOrElse {
+            return listOf(UIMessagePart.Text(buildJsonObject { put("error", "参数必须是 JSON 对象") }.toString()))
+        }
         val expertId = obj["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
         val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val expert = experts.firstOrNull { it.id.toString() == expertId }
@@ -86,6 +88,17 @@ fun buildExpertDispatchTool(
 
             else -> {
                 val raw = runExpert(toolCallId, expert, message).trim()
+                // 被移除的专家：runExpert 返回带「专家已被用户移除」前缀的中止文本，转成机器可读 JSON
+                if (raw.startsWith("专家已被用户移除")) {
+                    return listOf(
+                        UIMessagePart.Text(
+                            buildJsonObject {
+                                put("status", "removed")
+                                put("error", raw)
+                            }.toString()
+                        )
+                    )
+                }
                 val truncated = if (raw.length > MAX_EXPERT_RESULT_CHARS) {
                     raw.take(MAX_EXPERT_RESULT_CHARS).replaceLoneSurrogates() + "\n…（结果过长，已截断）"
                 } else {

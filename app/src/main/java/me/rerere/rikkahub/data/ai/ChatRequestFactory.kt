@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
@@ -298,6 +299,7 @@ class ChatRequestFactory(
                 val system = buildString {
                     append(expertAssistant.systemPrompt)
                     // 工具的系统提示词要一起给（比如技能清单），否则专家不知道能用哪些技能
+                    // （子代理工具集已排除 send_message，removed 块只注入主对话）
                     tools.forEach { tool ->
                         appendLine()
                         append(tool.systemPrompt(expertModel, messages))
@@ -346,10 +348,9 @@ class ChatRequestFactory(
         } else {
             null
         }
-        // 注册取消信号：用户移除该专家时 signal 完成 → 内部取消收集（不外传，不杀主轮）
-        val removalSignal = if (trackingId != null) {
-            expertRunRegistry.register(context.conversationId, expert.id, runId!!)
-        } else null
+        // 取消信号：用户移除该专家时 signal 完成 → 内部取消收集（不外传，不杀主轮）。
+        // 注册动作放在 try 内：注册前被取消（停止生成/切会话）走 cancelled 路径，不留注册表残留
+        val removalSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
         suspend fun finishRun(status: String, error: String = "") {
             val current = expertRun ?: return
             // 终态幂等：移除与停止生成竞争时先到先得，绝不覆盖已写入的终态
@@ -360,9 +361,9 @@ class ChatRequestFactory(
                 finishedAt = System.currentTimeMillis(),
             )
             expertRun = finished
-            // 从取消注册表注销（幂等），让移除路径查无活跃任务
+            // 从取消注册表注销（幂等 + 身份校验），让移除路径查无活跃任务
             if (trackingId != null) {
-                expertRunRegistry.unregister(context.conversationId, expert.id, runId!!)
+                expertRunRegistry.unregister(context.conversationId, expert.id, runId!!, removalSignal)
             }
             withContext(kotlinx.coroutines.NonCancellable) {
                 expertRunRepository.finish(finished)
@@ -387,8 +388,11 @@ class ChatRequestFactory(
         var result = ""
         var failedMessage: String? = null
         var timeoutHit = false
-        var removedByUser = false
+        val removedByUser = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
+            if (trackingId != null) {
+                expertRunRegistry.register(context.conversationId, expert.id, runId!!, removalSignal)
+            }
             kotlinx.coroutines.coroutineScope {
                 val collectJob = launch {
                     try {
@@ -410,7 +414,7 @@ class ChatRequestFactory(
                         } == null
                         if (timedOut) timeoutHit = true
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        if (removedByUser) {
+                        if (removedByUser.get() || removalSignal.isCompleted) {
                             // 专家被移除：写回终态并正常返回，不向 AgentLoop 外传取消（避免并行循环死等）
                             finishRun("removed_by_user", "专家已被用户移除，任务中止")
                         } else {
@@ -424,21 +428,24 @@ class ChatRequestFactory(
                         failedMessage = message
                     }
                 }
-                removalSignal?.let { sig ->
-                    launch {
-                        sig.await()
-                        removedByUser = true
-                        collectJob.cancel()
-                    }
+                val watcher = launch {
+                    removalSignal.await()
+                    removedByUser.set(true)
+                    collectJob.cancel()
                 }
-                collectJob.join()
+                try {
+                    collectJob.join()
+                } finally {
+                    // 关键：正常完成也要取消信号监听协程，否则 coroutineScope 永不退出（每次派发死锁）
+                    watcher.cancel()
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // 外部取消（停止生成）：finishRun 已在收集协程里完成，这里继续向上传播
             throw e
         }
         failedMessage?.let { return it }
-        if (removedByUser) {
+        if (removedByUser.get()) {
             finishRun("removed_by_user", "专家已被用户移除，任务中止")
             return "专家已被用户移除，任务中止。请基于其它专家的已完成结果或你自己的能力直接答复用户，不要再次派发给该专家。"
         }
@@ -596,7 +603,8 @@ class ChatRequestFactory(
                 // 召唤了专家：追加可用专家清单和派发规则，编排者据此决定把任务交给谁
                 if (turn.experts.isNotEmpty()) {
                     appendLine()
-                    append(buildExpertDispatchPrompt(turn.experts, turn.teams))
+                    val visibleExperts = turn.experts.filterNot { expertRemovalLedger.isRemoved(turn.conversationId, it.id) }
+                    append(buildExpertDispatchPrompt(visibleExperts, turn.teams))
                 }
                 // 只有用户点了「AI 生成」才提示模型可以创建专家/团；没开时一个字都不提
                 if (turn.expertCreator) {

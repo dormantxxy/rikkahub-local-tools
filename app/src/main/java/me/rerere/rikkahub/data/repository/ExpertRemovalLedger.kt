@@ -1,6 +1,6 @@
 package me.rerere.rikkahub.data.repository
 
-import java.util.UUID
+import kotlin.uuid.Uuid
 
 /**
  * 专家移除台账（会话级，仅内存）：
@@ -16,35 +16,35 @@ class ExpertRemovalLedger {
     private val lock = Any()
 
     // conversationId -> (expertId -> expertName)
-    private val removed = HashMap<UUID, LinkedHashMap<UUID, String>>()
+    private val removed = HashMap<Uuid, LinkedHashMap<Uuid, String>>()
 
-    fun markRemoved(conversationId: UUID, expertId: UUID, expertName: String) {
+    fun markRemoved(conversationId: Uuid, expertId: Uuid, expertName: String) {
         synchronized(lock) {
             removed.getOrPut(conversationId) { LinkedHashMap() }[expertId] = expertName
         }
     }
 
     /** 重新召唤该专家：台账清条目，提示词块随之消失 */
-    fun clear(conversationId: UUID, expertId: UUID) {
+    fun clear(conversationId: Uuid, expertId: Uuid) {
         synchronized(lock) {
             removed[conversationId]?.remove(expertId)
         }
     }
 
-    fun clearAll(conversationId: UUID) {
+    fun clearAll(conversationId: Uuid) {
         synchronized(lock) {
             removed.remove(conversationId)
         }
     }
 
-    fun isRemoved(conversationId: UUID, expertId: UUID): Boolean {
+    fun isRemoved(conversationId: Uuid, expertId: Uuid): Boolean {
         synchronized(lock) {
             return removed[conversationId]?.containsKey(expertId) == true
         }
     }
 
     /** 该会话被移除的专家列表（id, name），用于提示词注入 */
-    fun removedOf(conversationId: UUID): List<Pair<UUID, String>> {
+    fun removedOf(conversationId: Uuid): List<Pair<Uuid, String>> {
         synchronized(lock) {
             return removed[conversationId]?.map { (id, name) -> id to name }?.toList().orEmpty()
         }
