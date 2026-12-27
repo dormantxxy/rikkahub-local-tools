@@ -80,7 +80,7 @@ fun ExpertChipsRow(
     /** 恰好召唤一位专家时显示直接聊 / 模型派发切换；null 不显示 */
     directMode: Boolean? = null,
     onToggleDirect: () -> Unit = {},
-    /** 会话开了「AI 生成专家」时显示一个可关闭的 chip */
+    /** 会话开了「让模型创建专家」时显示一个可关闭的 chip */
     aiCreatorEnabled: Boolean = false,
     onDisableAiCreator: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -157,10 +157,10 @@ fun ExpertChipsRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(text = "AI 生成", style = MaterialTheme.typography.labelLarge)
+                        Text(text = "模型建专家", style = MaterialTheme.typography.labelLarge)
                         Icon(
                             imageVector = HugeIcons.Cancel01,
-                            contentDescription = "关闭 AI 生成",
+                            contentDescription = "关闭模型建专家",
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -419,28 +419,40 @@ fun ExpertPickerSheet(
                     }
                 }
             }
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                TextButton(onClick = onEnableExpertCreator) {
-                    Text(if (expertCreator) "AI 生成已开启" else "AI 生成")
-                }
                 Text(
-                    text = "已选 ${checked.size + checkedTeams.size} 项",
+                    text = "开启后，在对话里说要什么专家或专家团，由模型创建并写入列表；建好不会自动召唤。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(onClick = onDismiss) { Text("取消") }
-                TextButton(onClick = {
-                    onConfirm(checked.toList(), checkedTeams.toList())
-                }) { Text("确定") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onEnableExpertCreator) {
+                        Text(if (expertCreator) "模型创建专家 · 已开" else "让模型创建专家")
+                    }
+                    Text(
+                        text = "已选 ${checked.size + checkedTeams.size} 项",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(onClick = {
+                        onConfirm(checked.toList(), checkedTeams.toList())
+                    }) { Text("确定") }
+                }
             }
         }
     }

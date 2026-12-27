@@ -594,7 +594,7 @@ class ChatRequestFactory(
 
 /** 「AI 生成」开启时追加到系统提示词的一句说明；未开启时不出现 */
 private const val EXPERT_CREATOR_HINT =
-    "用户已开启「AI 生成专家」：当用户要求创建/生成专家或专家团时，调用 create_expert 或 " +
+    "用户已开启「让模型创建专家」：当用户要求创建/生成专家或专家团时，调用 create_expert 或 " +
         "create_expert_team 工具创建，数量与内容按用户要求来，不要自行设限；新创建的专家/专家团只加入列表，" +
         "用户自己勾选后才会参与当前对话。用户没有要求时不要主动创建。"
 
