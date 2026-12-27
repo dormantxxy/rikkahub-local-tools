@@ -172,6 +172,15 @@ fun AssistantExtensionsPage(id: String) {
                                     else assistant.enabledSkills - name
                                     vm.update(assistant.copy(enabledSkills = newSkills))
                                 },
+                                githubEnabled = assistant.localTools.contains(LocalToolOption.Github),
+                                onGithubToggle = { checked ->
+                                    val newTools = if (checked) {
+                                        assistant.localTools + LocalToolOption.Github
+                                    } else {
+                                        assistant.localTools.filterNot { it == LocalToolOption.Github }
+                                    }
+                                    vm.update(assistant.copy(localTools = newTools))
+                                },
                                 onManage = { navController.navigate(Screen.Skills) },
                             )
                         }

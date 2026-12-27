@@ -47,6 +47,8 @@ object GithubTools {
     fun createTools(tokenProvider: () -> String, workDirProvider: () -> String): List<Tool> {
         if (tokenProvider().isBlank()) return emptyList()
         val client = GithubClient(tokenProvider, workDirProvider)
+        // 每轮工具集独立的轮询预算：同一 run 本轮最多内建等待 3 次
+        val waitBudget = java.util.concurrent.ConcurrentHashMap<String, Int>()
         return listOf(
             tool("gh_whoami", WHOAMI_DESC, buildJsonObject { }, emptyList(), client) { _, c ->
                 val resp = c.call("GET", c.path("user"))
@@ -70,7 +72,7 @@ object GithubTools {
                     c.path("orgs", owner, "repos")
                 }
                 val resp = c.call("GET", path, mapOf("per_page" to "30", "page" to page, "sort" to "updated"))
-                if (!resp.ok && owner.isNotBlank()) {
+                if (resp.status == 404 && owner.isNotBlank()) {
                     // 组织不存在时回退到用户仓库列表
                     val retry = c.call("GET", c.path("users", owner, "repos"), mapOf("per_page" to "30", "page" to page))
                     if (retry.ok) return@tool renderRepos(retry, page, c)
@@ -96,7 +98,7 @@ object GithubTools {
                     "list" -> {
                         val resp = c.call("GET", c.path("repos", repo, "branches"), mapOf("per_page" to "100"))
                         if (!resp.ok) return@tool resp.body
-                        val branches = resp.json.arr().mapNotNull { it.obj()?.str("name") to (it.obj()?.obj("commit")?.str("sha") ?: "") }.map { (n, s) -> "$n(${s.take(8)})" }
+                        val branches = resp.json.arr().mapNotNull { it.obj()?.str("name") to (it.obj()?.obj("commit")?.str("sha") ?: "") }.map { (n, sh) -> "$n(${sh.ifBlank { "-" }})" }
                         val tags = c.call("GET", c.path("repos", repo, "tags"), mapOf("per_page" to "100"))
                         val tagList = if (tags.ok) tags.json.arr().mapNotNull { it.obj()?.str("name") } else emptyList()
                         "repo=$repo 分支(${branches.size}): ${branches.joinToString(", ").take(1500)}；tag: ${tagList.joinToString(", ").take(500).ifBlank { "无" }}"
@@ -230,6 +232,8 @@ object GithubTools {
                     putString("src_repo", "action=copy 源仓库")
                     putString("src_ref", "action=copy 源分支")
                     putString("src_path", "action=copy 源路径")
+                    putString("dst_repo", "action=copy 目标仓库 owner/name")
+                    putString("dst_ref", "action=copy 目标分支")
                     putString("dst_path", "action=copy 目标路径")
                     putString("confirm", "action=delete 时必填，格式 owner@path")
                 },
@@ -255,13 +259,22 @@ object GithubTools {
                         val allLines = text.lines()
                         val offset = a.str("offset").toIntOrNull()?.coerceAtLeast(0) ?: 0
                         val limit = (a.str("limit").toIntOrNull() ?: 200).coerceIn(1, 2000)
-                        val slice = allLines.drop(offset).take(limit)
-                        val nextOffset = offset + slice.size
+                        val shown = mutableListOf<String>()
+                        var usedChars = 0
+                        var idx = offset
+                        while (idx < allLines.size && shown.size < limit && usedChars < 7000) {
+                            val lineText = "${idx + 1}| ${allLines[idx]}"
+                            if (usedChars + lineText.length > 7000) break
+                            shown.add(lineText)
+                            usedChars += lineText.length + 1
+                            idx++
+                        }
+                        val nextOffset = idx
                         val hasMore = nextOffset < allLines.size
                         buildString {
                             append("repo=$repo path=$path lines=${allLines.size} sha=${o.str("sha")}\n")
-                            append(slice.mapIndexed { i, l -> "${offset + i + 1}| $l" }.joinToString("\n").take(7000))
-                            append("\nnext: " + if (hasMore) "gh_file(action=read, offset=$nextOffset) 续读" else "已到文件末尾")
+                            append(shown.joinToString("\n"))
+                            append("\nnext: " + if (hasMore) "gh_file(action=read, offset=$nextOffset) 续读（本页显示到第 $nextOffset 行）" else "已到文件末尾")
                         }
                     }
                     "write" -> {
@@ -280,11 +293,16 @@ object GithubTools {
                         }
                         if (content.contains('\u0000')) return@tool "内容是二进制，Contents API 不支持；请用 gh_push"
                         val ref = a.str("branch")
-                        val existing = c.call("GET", c.path("repos", repo, "contents", *path.split('/').toTypedArray()), mapOf("ref" to ref))
-                        val sha = when {
-                            existing.ok -> existing.json.obj()?.str("sha")
-                            existing.status == 404 -> null
-                            else -> return@tool existing.body
+                        val explicitSha = a.str("sha")
+                        val sha = if (explicitSha.isNotBlank()) {
+                            explicitSha
+                        } else {
+                            val existing = c.call("GET", c.path("repos", repo, "contents", *path.split('/').toTypedArray()), mapOf("ref" to ref))
+                            when {
+                                existing.ok -> existing.json.obj()?.str("sha")
+                                existing.status == 404 -> null
+                                else -> return@tool existing.body
+                            }
                         }
                         val resp = c.call("PUT", c.path("repos", repo, "contents", *path.split('/').toTypedArray()), body = buildJsonObject {
                             put("message", message)
@@ -292,7 +310,12 @@ object GithubTools {
                             put("branch", branch)
                             sha?.let { put("sha", it) }
                         })
-                        if (!resp.ok) return@tool resp.body
+                        if (!resp.ok) {
+                            val latest = c.call("GET", c.path("repos", repo, "contents", *path.split('/').toTypedArray()), mapOf("ref" to branch))
+                            val remoteSha = if (latest.ok) latest.json.obj()?.str("sha").orEmpty() else ""
+                            return@tool resp.body + (if (remoteSha.isNotBlank()) "
+next: 远端最新 sha=$remoteSha，请重新 gh_file(action=read) 后再写" else "")
+                        }
                         val commit = resp.json.obj()?.obj("commit")?.str("sha").orEmpty()
                         "repo=$repo@$branch 已写入 $path commit=${commit.take(8)}"
                     }
@@ -671,8 +694,14 @@ object GithubTools {
                         val artifactId = a.str("artifact_id").ifBlank {
                             return@tool "action=download_artifact 需要 artifact_id（从 gh_actions(action=get) 的产物列表获取）"
                         }
+                        val artifacts = c.call("GET", c.path("repos", repo, "actions", "artifacts"), mapOf("per_page" to "100"))
+                        val match = if (artifacts.ok) artifacts.json.arr().mapNotNull { it.obj() }
+                            .firstOrNull { it.str("id") == artifactId } else null
+                        if (match == null) {
+                            return@tool "artifact_id=$artifactId 不属于本仓库或不存在；请用 gh_actions(action=get, run_id=$runId) 查看产物列表"
+                        }
                         val url = "https://api.github.com" + c.path("repos", repo, "actions", "artifacts", artifactId, "zip")
-                        c.download(url, "artifact-$artifactId.zip", 200L * 1024 * 1024)
+                        c.download(url, "artifact-" + match.str("name").ifBlank { artifactId } + ".zip")
                     }
                     else -> UNKNOWN_ACTION
                 }
@@ -689,7 +718,7 @@ object GithubTools {
                     putString("draft", "create|update 的草稿状态（true/false）")
                     putString("prerelease", "create|update 的预发布状态（true/false）")
                     putString("target_commitish", "create 时的目标 commit/分支")
-                    putString("file_path", "upload 的工作区文件路径（如 APK）")
+                    putString("file_path", "upload 的工作区文件路径（如 APK），必须是 RikkaHub 工作区或 /storage/emulated/0/RikkaHub/ 内的文件")
                     putString("asset_name", "upload 的资产文件名")
                     putString("confirm", "delete 时必填，格式 owner@release_id")
                     putString("page", "list 分页")
@@ -771,7 +800,10 @@ object GithubTools {
                     "upload" -> {
                         val tag = a.str("tag").ifBlank { return@tool "action=upload 需要 tag" }
                         val filePath = a.str("file_path").ifBlank { return@tool "action=upload 需要 file_path（工作区文件路径）" }
-                        val assetName = a.str("asset_name").ifBlank { File(filePath).name.ifBlank { return@tool "action=upload 需要 asset_name" } }
+                        val file = resolveWorkspaceFile(client = c, path = filePath)
+                            ?: return@tool "本地文件不存在，或不在 RikkaHub 工作区/公共目录内（只允许上传这些目录里的文件）: $filePath"
+                        val filePath2 = file.absolutePath
+                        val assetName = a.str("asset_name").ifBlank { a.str("name").ifBlank { file.name.ifBlank { return@tool "action=upload 需要 asset_name" } } }
                         val rel = c.call("GET", c.path("repos", repo, "releases", "tags", tag))
                         if (!rel.ok) return@tool rel.body
                         val uploadUrl = rel.json.obj()?.str("upload_url")?.substringBefore('{')
@@ -782,7 +814,7 @@ object GithubTools {
                             "txt", "md" -> "text/plain"
                             else -> "application/octet-stream"
                         }
-                        val result = c.uploadAsset(uploadUrl, filePath, assetName, contentType)
+                        val result = c.uploadAsset(uploadUrl, filePath2, assetName, contentType)
                         "repo=$repo tag=$tag 上传结果: $result"
                     }
                     "download" -> {
@@ -877,10 +909,11 @@ object GithubTools {
                     if (path.contains("..")) continue
                     if (content.toByteArray().size > 1024 * 1024) return@tool "文件 $path 超过单文件 1MB 限制，未提交"
                     val blob = c.call("POST", c.path("repos", repo, "git", "blobs"), body = buildJsonObject {
-                        put("content", Base64.getEncoder().encodeToString(content.toByteArray()))
+                        put("content", Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8)))
                         put("encoding", "base64")
                     })
-                    val blobSha = blob.json.obj()?.str("sha") ?: return@tool "blob 创建失败: $path ${blob.body.take(120)}"
+                    if (!blob.ok) return@tool "blob 创建失败: $path ${blob.body.take(120)}"
+                    val blobSha = blob.json.obj()?.str("sha") ?: return@tool "blob 创建失败: $path"
                     blobShas.add(path to blobSha)
                 }
                 if (blobShas.isEmpty()) return@tool "files 里没有有效文件（path/content 缺失或路径非法）"
@@ -915,7 +948,7 @@ object GithubTools {
                     put("force", false)
                 })
                 if (!update.ok) return@tool update.body
-                "repo=$repo@$branch 已提交 ${files.size} 个文件 commit=${newSha.take(8)}；next: 触发构建用 gh_actions(action=dispatch)"
+                "repo=$repo@$branch 已提交 ${blobShas.size} 个文件 commit=${newSha.take(8)}；next: 触发构建用 gh_actions(action=dispatch)"
             },
         )
     }
@@ -946,20 +979,16 @@ object GithubTools {
     private const val PUSH_DESC =
         "一次提交多个文件到指定分支：base_sha 必须与远端 head 一致（防覆盖），冲突时返回远端最新 head 与提示；适合大文件与多文件批量提交。"
 
-    private val waitBudget = ConcurrentHashMap<String, Int>()
-
-    /** 等待预算：同一 run 在本会话内最多内建等待 3 次，防止模型死循环轮询。 */
-    private fun checkWaitBudget(runKey: String): String? {
-        val used = waitBudget.merge(runKey, 1, Int::plus) ?: 1
-        return if (used > 3) {
-            "等待预算已用完（该构建已等待 3 次）。请告知用户构建仍在进行，不要继续轮询"
-        } else null
-    }
 
     private fun resolveWorkspaceFile(client: GithubClient, path: String): File? {
+        val root = File(client.workDir()).canonicalFile
         val p = File(path)
-        val f = if (p.isAbsolute) p else File(client.workDir(), path)
-        return if (f.isFile) f else null
+        val f = if (p.isAbsolute) p else File(root, path)
+        val canon = runCatching { f.canonicalFile }.getOrElse { return null }
+        if (!canon.isFile) return null
+        val trusted = canon.absolutePath.startsWith(root.absolutePath) ||
+            canon.absolutePath.startsWith("/storage/emulated/0/RikkaHub/")
+        return if (trusted) canon else null
     }
 
     private fun renderRepos(resp: GithubResponse, page: String, client: GithubClient): String {
@@ -968,7 +997,7 @@ object GithubTools {
             "${o.str("full_name")} [${o.str("private").let { if (it == "true") "私有" else "公开" }}] 默认分支=${o.str("default_branch")}"
         }
         val next = client.nextPage(resp.headers)
-        return "仓库(${items.size}):\n${items.joinToString("\n").take(5500)}\nnext: ${if (next != null) "page=${next.toInt() + 1}" else "已是最后一页"}"
+        return "仓库(${items.size}):\n${items.joinToString("\n").take(5500)}\nnext: ${if (next != null) "page=$next" else "已是最后一页"}"
     }
 
     /** 统一构建工具：参数校验失败返回单行中文；输出 compact + next 保留 + 限流提醒。 */

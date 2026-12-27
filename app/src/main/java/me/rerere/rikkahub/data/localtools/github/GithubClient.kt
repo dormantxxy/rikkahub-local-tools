@@ -47,21 +47,26 @@ class GithubClient(
 
         private val EMPTY_HEADERS: Headers = Headers.Builder().build()
 
+        /** 已失效(401)的 token 集合，跨 GithubClient 实例共享；UI 据此显示「已失效」徽标。 */
+        private val invalidTokens: MutableSet<String> =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+        fun isTokenInvalid(token: String): Boolean = invalidTokens.contains(token)
+        fun markTokenInvalid(token: String) {
+            if (token.isNotBlank()) invalidTokens.add(token)
+        }
+        fun clearTokenInvalid(token: String) {
+            invalidTokens.remove(token)
+        }
+
         /** 仅针对日志/diff 的错误关键词行提取。 */
         private val ERROR_LINE = Regex(
             "(?i)(^|\\s)(e:|error:|FAIL(ED)?|exception|conflict|fatal:|could not|unresolved|no such file|permission denied|permission_check_failed|403|404|429|500|502|503)",
         )
     }
 
-    @Volatile
-    private var tokenInvalid = false
-
-    fun isTokenInvalid(): Boolean = tokenInvalid
-    fun clearTokenInvalid() {
-        tokenInvalid = false
-    }
-
     fun token(): String = tokenProvider().trim()
+    fun workDir(): String = workDirProvider()
     fun workDir(): String = workDirProvider()
 
     /** 归一化 repo：接受 owner/name、owner/name.git、github.com/owner/name 与完整 URL。 */
@@ -87,11 +92,12 @@ class GithubClient(
         return s
     }
 
-    /** 编码路径段，拒绝 .. 与控制字符，返回以 / 开头的已编码路径。 */
+    /** 编码路径段：每段按 / 拆分后逐段编码（owner/name 必须是两个独立路径段），拒绝 .. 与控制字符。 */
     fun path(vararg segments: String): String {
-        val encoded = segments.map { seg ->
+        val encoded = segments.flatMap { seg ->
             require(!seg.contains("..") && seg.none { it.code < 0x20 }) { "非法路径段: $seg" }
-            URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+            seg.split('/').filter { it.isNotEmpty() }
+                .map { part -> URLEncoder.encode(part, "UTF-8").replace("+", "%20") }
         }
         return "/" + encoded.joinToString("/")
     }
@@ -104,7 +110,7 @@ class GithubClient(
         body: JsonElement? = null,
     ): GithubResponse {
         val token = token()
-        if (tokenInvalid) {
+        if (isTokenInvalid(token)) {
             return GithubResponse(401, EMPTY_HEADERS, "Token 无效或已过期(401)，未执行任何操作；请到 设置 → 扩展管理 → 技能 → GitHub 更新 Token")
         }
         if (token.isEmpty()) {
@@ -136,7 +142,7 @@ class GithubClient(
                     val raw = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
                     val parsed = runCatching { JSON.parseToJsonElement(raw) }.getOrNull()
                     if (resp.code == 401) {
-                        tokenInvalid = true
+                        markTokenInvalid(token)
                         return GithubResponse(401, resp.headers, "Token 无效或已过期(401)，本轮已停止调用 GitHub；请更新 Token 后重开对话")
                     }
                     if ((resp.code == 429 || resp.code in 500..599) && canRetryRead && attempt == 0) {
@@ -162,13 +168,17 @@ class GithubClient(
                 }
                 return GithubResponse(0, EMPTY_HEADERS, msg)
             } catch (e: java.io.IOException) {
-                // 连接未建立前的失败可重试一次；已发出请求但读失败等同超时，写不再重试
-                if (attempt == 0) {
+                if (canRetryRead && attempt == 0) {
                     delay(300)
                     attempt++
                     continue
                 }
-                return GithubResponse(0, EMPTY_HEADERS, "网络错误: ${e.javaClass.simpleName}")
+                val msg = if (canRetryRead) {
+                    "网络错误(GET)，可安全重试: ${e.javaClass.simpleName}"
+                } else {
+                    "写入请求网络错误，结果未知：服务端可能已生效，请先核对（不要直接重试）"
+                }
+                return GithubResponse(0, EMPTY_HEADERS, msg)
             }
         }
     }
@@ -253,9 +263,9 @@ class GithubClient(
     }
 
     /** 下载 release asset / artifact（流式，OkHttp 默认跨 host 重定向剥离 Authorization）。 */
-    suspend fun download(url: String, fileName: String, maxBytes: Long = 50L * 1024 * 1024): String {
+    suspend fun download(url: String, fileName: String, maxBytes: Long = 200L * 1024 * 1024): String {
         val token = token()
-        if (tokenInvalid || token.isEmpty()) return "Token 无效或未配置，未执行下载"
+        if (token.isEmpty() || isTokenInvalid(token)) return "Token 无效或未配置，未执行下载"
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/octet-stream")
@@ -264,12 +274,16 @@ class GithubClient(
             .build()
         return try {
             HTTP.newCall(request).execute().use { resp ->
+                if (resp.code == 401) {
+                    markTokenInvalid(token)
+                    return "Token 无效或已过期(401)，未执行下载"
+                }
                 if (!resp.isSuccessful) return describeError(resp.code, resp.headers, null, "GET")
                 val body = resp.body ?: return "下载响应为空"
                 val dir = File(workDirProvider(), ".rikka/gh-cache")
                 dir.mkdirs()
                 val safe = fileName.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifBlank { "download.bin" }
-                val out = File(dir, "${System.currentTimeMillis()}-$safe")
+                val out = File(dir, "${System.currentTimeMillis()}-${(0..9999).random()}-$safe")
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 body.byteStream().use { input -> out.outputStream().use { output ->
@@ -298,14 +312,17 @@ class GithubClient(
     /** 上传本机文件为 release asset（流式，避免大文件进内存）。 */
     suspend fun uploadAsset(uploadUrl: String, filePath: String, name: String, contentType: String): String {
         val token = token()
-        if (tokenInvalid || token.isEmpty()) return "Token 无效或未配置，未执行上传"
+        if (token.isEmpty() || isTokenInvalid(token)) return "Token 无效或未配置，未执行上传"
         val file = File(filePath)
         if (!file.isFile || file.length() == 0L) return "本地文件不存在或为空: $filePath"
         if (file.length() > 2L * 1024 * 1024 * 1024) return "文件超过 GitHub release 资产 2GB 上限"
         val url = uploadUrl.substringBefore('{')
         val media = contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val target = runCatching {
+            url.toHttpUrl().newBuilder().addQueryParameter("name", name).build()
+        }.getOrElse { url + "?name=" + URLEncoder.encode(name, "UTF-8") }
         val request = Request.Builder()
-            .url(url + "?name=${URLEncoder.encode(name, "UTF-8")}")
+            .url(target)
             .header("Accept", ACCEPT)
             .header("Authorization", "Bearer $token")
             .post(file.asRequestBody(media))

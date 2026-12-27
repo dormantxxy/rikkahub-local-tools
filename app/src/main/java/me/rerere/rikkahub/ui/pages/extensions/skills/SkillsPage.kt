@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -91,6 +92,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.localtools.github.GithubClient
+import me.rerere.rikkahub.data.localtools.github.str
 import me.rerere.rikkahub.data.localtools.github.GithubTools
 import org.koin.compose.koinInject
 
@@ -627,7 +629,7 @@ private fun GithubSkillCard(settingsStore: SettingsStore) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var tokenInput by rememberSaveable { mutableStateOf(settings.githubToken) }
+    var tokenInput by remember { mutableStateOf(settings.githubToken) }
     var showToken by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf("") }
@@ -636,7 +638,6 @@ private fun GithubSkillCard(settingsStore: SettingsStore) {
     }
 
     Surface(
-        onClick = { expanded = !expanded },
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = CustomColors.listItemColors.containerColor,
@@ -645,6 +646,7 @@ private fun GithubSkillCard(settingsStore: SettingsStore) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable { expanded = !expanded }
                     .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -668,6 +670,7 @@ private fun GithubSkillCard(settingsStore: SettingsStore) {
                         Tag {
                             Text(
                                 text = when {
+                                    settings.githubToken.isNotBlank() && GithubClient.isTokenInvalid(settings.githubToken) -> "Token 已失效"
                                     settings.githubToken.isNotBlank() -> "已配置"
                                     else -> "未配置 Token"
                                 },
@@ -734,7 +737,9 @@ private fun GithubSkillCard(settingsStore: SettingsStore) {
                             enabled = !testing && tokenInput.isNotBlank(),
                         ) { Text(if (testing) "测试中…" else "连接测试") }
                         TextButton(onClick = {
-                            scope.launch { settingsStore.setGithubToken(tokenInput.trim()) }
+                            val savedToken = tokenInput.trim()
+                            if (savedToken.isNotEmpty()) GithubClient.clearTokenInvalid(savedToken)
+                            scope.launch { settingsStore.setGithubToken(savedToken) }
                         }) { Text("保存") }
                         TextButton(onClick = {
                             tokenInput = ""
