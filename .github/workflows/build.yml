@@ -117,15 +117,22 @@ jobs:
         run: chmod +x gradlew
 
       - name: Compute build number and version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION_NAME=$(grep -oE 'versionName[[:space:]]*=[[:space:]]*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           if [ -z "$VERSION_NAME" ]; then
             echo "::error::versionName not found in app/build.gradle.kts"
             exit 1
           fi
+          RELEASE_COUNT=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" \
+            | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          BUILD_NUMBER=$((RELEASE_COUNT + 1))
           echo "RIKKAHUB_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "RIKKAHUB_BUILD_NUMBER=${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "version=$VERSION_NAME build=${{ github.run_number }} commit=${{ github.sha }}"
+          echo "RIKKAHUB_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "version=$VERSION_NAME build=$BUILD_NUMBER commit=${{ github.sha }}"
 
       - name: Build GitHub release APK (R8)
         env:
