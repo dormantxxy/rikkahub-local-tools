@@ -125,14 +125,17 @@ jobs:
             echo "::error::versionName not found in app/build.gradle.kts"
             exit 1
           fi
-          RELEASE_COUNT=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+          BRANCH_NAME="${GITHUB_REF_NAME}"
+          PREFIX="v${VERSION_NAME}-${BRANCH_NAME}-build"
+          TAG_COUNT=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" \
-            | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
-          BUILD_NUMBER=$((RELEASE_COUNT + 1))
+            "https://api.github.com/repos/${{ github.repository }}/tags?per_page=100" \
+            | python3 -c "import json,sys; print(sum(1 for x in json.load(sys.stdin) if x['name'].startswith('$PREFIX')))")
+          BUILD_NUMBER=$((TAG_COUNT + 1))
           echo "RIKKAHUB_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "RIKKAHUB_BRANCH_NAME=$BRANCH_NAME" >> "$GITHUB_ENV"
           echo "RIKKAHUB_BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
-          echo "version=$VERSION_NAME build=$BUILD_NUMBER commit=${{ github.sha }}"
+          echo "version=$VERSION_NAME branch=$BRANCH_NAME build=$BUILD_NUMBER commit=${{ github.sha }}"
 
       - name: Build GitHub release APK (R8)
         env:
@@ -142,19 +145,19 @@ jobs:
       - name: Package current source
         run: |
           set -e
-          git archive --format=zip --prefix=dormantxxy-rikkahub-local-tools-${GITHUB_SHA}/ -o "source-${RIKKAHUB_VERSION_NAME}-build${RIKKAHUB_BUILD_NUMBER}.zip" HEAD
+          git archive --format=zip --prefix=dormantxxy-rikkahub-local-tools-${GITHUB_SHA}/ -o "source-${RIKKAHUB_VERSION_NAME}-${RIKKAHUB_BRANCH_NAME}-build${RIKKAHUB_BUILD_NUMBER}.zip" HEAD
 
       - name: Publish Release (new tag every build)
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.RIKKAHUB_VERSION_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}
+          tag_name: v${{ env.RIKKAHUB_VERSION_NAME }}-${{ env.RIKKAHUB_BRANCH_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}
           target_commitish: ${{ github.sha }}
-          name: RikkaHub ${{ env.RIKKAHUB_VERSION_NAME }} build${{ env.RIKKAHUB_BUILD_NUMBER }}
+          name: RikkaHub ${{ env.RIKKAHUB_VERSION_NAME }} (${{ env.RIKKAHUB_BRANCH_NAME }}) build${{ env.RIKKAHUB_BUILD_NUMBER }}
           body_path: RELEASE_NOTES.txt
           prerelease: false
           make_latest: true
           overwrite_files: true
           files: |
             app/build/outputs/apk/github/release/*.apk
-            source-${{ env.RIKKAHUB_VERSION_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}.zip
+            source-${{ env.RIKKAHUB_VERSION_NAME }}-${{ env.RIKKAHUB_BRANCH_NAME }}-build${{ env.RIKKAHUB_BUILD_NUMBER }}.zip
