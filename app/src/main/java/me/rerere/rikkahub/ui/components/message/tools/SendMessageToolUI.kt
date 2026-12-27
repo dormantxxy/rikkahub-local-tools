@@ -83,7 +83,7 @@ object SendMessageToolUI : ToolUIRenderer {
         LaunchedEffect(key) {
             if (key != null) name = repo.getRun(key)?.expertName
         }
-        val removed = getStringContent(context.content, "status") == "removed"
+        val removed = context.content.getStringContent("status") == "removed"
         // 三级解析：运行记录 → 输出标签 → 入参 expert_id 反查专家库（与 handle 兜底逻辑一致）
         val resolved = name
             ?: parseExpertName(context.tool.output)
@@ -99,7 +99,7 @@ object SendMessageToolUI : ToolUIRenderer {
     /** 入参 expert_id 反查专家库：id 精确匹配 → 名字忽略大小写匹配（与 ExpertTool.handle 兜底一致） */
     @Composable
     private fun resolveExpertNameFromArguments(context: ToolUIContext): String? {
-        val id = getStringContent(context.arguments, "expert_id") ?: return null
+        val id = context.arguments.getStringContent("expert_id") ?: return null
         if (id.isBlank()) return null
         val settingsStore: me.rerere.rikkahub.data.datastore.SettingsStore = koinInject()
         val settings = settingsStore.settingsFlow.collectAsState().value
