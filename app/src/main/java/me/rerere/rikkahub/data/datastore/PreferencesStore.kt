@@ -133,6 +133,9 @@ class SettingsStore internal constructor(
         val ENABLE_AUTO_COMPRESS = booleanPreferencesKey("enable_auto_compress")
         val AUTO_COMPRESS_THRESHOLD = floatPreferencesKey("auto_compress_threshold")
 
+        // GitHub
+        val GITHUB_TOKEN = stringPreferencesKey("github_token")
+
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
 
@@ -334,6 +337,11 @@ class SettingsStore internal constructor(
     /** 切换当前选中的助手。 */
     suspend fun selectAssistant(assistantId: Uuid) {
         update { it.copy(assistantId = assistantId) }
+    }
+
+    /** 保存 GitHub 访问令牌（明文本机存储）。 */
+    suspend fun setGithubToken(token: String) {
+        update { it.copy(githubToken = token.trim()) }
     }
 
     private suspend fun updateAssistant(assistantId: Uuid, transform: (Assistant) -> Assistant) {

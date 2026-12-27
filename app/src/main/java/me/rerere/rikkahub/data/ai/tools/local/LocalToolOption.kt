@@ -90,4 +90,9 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("app_manager")
     data object AppManager : LocalToolOption()
+
+    /** GitHub 内置工具：仓库/提交/Issue/PR/Actions/Release 读写（纯网络，无需 root/Shizuku）。 */
+    @Serializable
+    @SerialName("github")
+    data object Github : LocalToolOption()
 }

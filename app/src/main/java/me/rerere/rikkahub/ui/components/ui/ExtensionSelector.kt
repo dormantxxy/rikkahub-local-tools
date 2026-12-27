@@ -22,6 +22,7 @@ import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.Puzzle
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.data.skills.SkillMetadata
@@ -161,28 +162,28 @@ fun ExtensionSelector(
                 }
 
                 ExtensionTab.SKILLS -> {
-                    if (skills.isNotEmpty()) {
-                        SkillsContent(
-                            skills = skills,
-                            enabledSkills = assistant.enabledSkills,
-                            onToggle = { name, checked ->
-                                val newSkills = if (checked) {
-                                    assistant.enabledSkills + name
-                                } else {
-                                    assistant.enabledSkills - name
-                                }
-                                onUpdate(assistant.copy(enabledSkills = newSkills))
-                            },
-                            onManage = onNavigateToSkills,
-                        )
-                    } else {
-                        ExtensionEmptyState(
-                            message = stringResource(R.string.extension_selector_skills_empty),
-                            buttonText = stringResource(R.string.extension_selector_go_to_skills),
-                            onAction = onNavigateToSkills,
-                            icon = tab.icon,
-                        )
-                    }
+                    SkillsContent(
+                        skills = skills,
+                        enabledSkills = assistant.enabledSkills,
+                        onToggle = { name, checked ->
+                            val newSkills = if (checked) {
+                                assistant.enabledSkills + name
+                            } else {
+                                assistant.enabledSkills - name
+                            }
+                            onUpdate(assistant.copy(enabledSkills = newSkills))
+                        },
+                        githubEnabled = assistant.localTools.contains(LocalToolOption.Github),
+                        onGithubToggle = { checked ->
+                            val newTools = if (checked) {
+                                assistant.localTools + LocalToolOption.Github
+                            } else {
+                                assistant.localTools.filterNot { it == LocalToolOption.Github }
+                            }
+                            onUpdate(assistant.copy(localTools = newTools))
+                        },
+                        onManage = onNavigateToSkills,
+                    )
                 }
             }
         }

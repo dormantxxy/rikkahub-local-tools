@@ -215,6 +215,8 @@ data class DisplaySetting(
     val conversationSortOrder: ConversationSortOrder = ConversationSortOrder.UPDATE_TIME,
     /** 发送前把较早的大块工具输出换成一行占位，节省令牌 */
     val pruneToolOutputs: Boolean = true,
+    /** GitHub 访问令牌（明文本机存储）；为空时 GitHub 工具不注册 */
+    val githubToken: String = "",
 )
 
 @Serializable

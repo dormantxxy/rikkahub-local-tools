@@ -82,11 +82,23 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import me.rerere.ui.components.RikkaConfirmDialog
 import org.koin.androidx.compose.koinViewModel
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.localtools.github.GithubClient
+import me.rerere.rikkahub.data.localtools.github.GithubTools
+import org.koin.compose.koinInject
 
 @Composable
 fun SkillsPage() {
     val navController = LocalNavController.current
     val vm = koinViewModel<SkillsVM>()
+    val settingsStore: SettingsStore = koinInject()
     val skills by vm.skills.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val toaster = LocalToaster.current
@@ -201,6 +213,12 @@ fun SkillsPage() {
                             .padding(vertical = 32.dp),
                         textAlign = TextAlign.Center,
                     )
+                }
+            }
+
+            if (searchQuery.isBlank() || "github".contains(searchQuery, ignoreCase = true)) {
+                item(key = "github_builtin") {
+                    GithubSkillCard(settingsStore = settingsStore)
                 }
             }
 
@@ -598,4 +616,164 @@ private fun ImportSkillDialog(
             TextButton(onClick = onDismiss, enabled = !loading) { Text(stringResource(R.string.cancel)) }
         },
     )
+}
+
+/**
+ * 内置 GitHub 能力卡片：默认折叠，点击展开配置区与工具说明；再次点击折叠。
+ */
+@Composable
+private fun GithubSkillCard(settingsStore: SettingsStore) {
+    val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var tokenInput by rememberSaveable { mutableStateOf(settings.githubToken) }
+    var showToken by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf("") }
+    LaunchedEffect(expanded) {
+        if (expanded) tokenInput = settings.githubToken
+    }
+
+    Surface(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CardGroupIcon(HugeIcons.Puzzle)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "GitHub",
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Tag {
+                            Text(
+                                text = when {
+                                    settings.githubToken.isNotBlank() -> "已配置"
+                                    else -> "未配置 Token"
+                                },
+                            )
+                        }
+                    }
+                    Text(
+                        text = "内置能力：仓库 / 提交 / Issue / PR / Actions / Release 读写，共 11 个工具；在输入框扩展面板的技能页启用后暴露给模型",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = if (expanded) "▾" else "▸",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("访问令牌（Token，仅保存在本机）") },
+                        singleLine = true,
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Text(if (showToken) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium)
+                            }
+                        },
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                testing = true
+                                testResult = ""
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        val client = GithubClient({ tokenInput.trim() }, { context.filesDir.absolutePath })
+                                        val resp = client.call("GET", client.path("user"))
+                                        if (resp.ok) {
+                                            "已连接 @" + resp.json.str("login") + client.rateLimitNote(resp.headers).trim()
+                                        } else {
+                                            resp.body
+                                        }
+                                    }
+                                    testResult = result
+                                    testing = false
+                                }
+                            },
+                            enabled = !testing && tokenInput.isNotBlank(),
+                        ) { Text(if (testing) "测试中…" else "连接测试") }
+                        TextButton(onClick = {
+                            scope.launch { settingsStore.setGithubToken(tokenInput.trim()) }
+                        }) { Text("保存") }
+                        TextButton(onClick = {
+                            tokenInput = ""
+                            scope.launch { settingsStore.setGithubToken("") }
+                            testResult = ""
+                        }) { Text("清除") }
+                    }
+                    if (testResult.isNotBlank()) {
+                        Text(
+                            text = testResult,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (testResult.startsWith("已连接")) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
+                    Text(
+                        text = "可用工具（在输入框扩展面板的技能页启用后暴露给模型）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        GithubTools.catalog.forEach { info ->
+                            Text(
+                                text = buildString {
+                                    append(info.name)
+                                    if (info.actions.first() != "-") append("(" + info.actions.joinToString("/") + ")")
+                                    append(" — ")
+                                    append(info.description)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
