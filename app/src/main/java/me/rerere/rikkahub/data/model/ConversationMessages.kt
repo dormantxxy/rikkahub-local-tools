@@ -95,7 +95,15 @@ internal fun Conversation.withToolApproval(toolCallId: String, approvalState: To
  */
 internal fun Conversation.cancelInterruptedTools(): Conversation? {
     val lastNode = messageNodes.lastOrNull() ?: return null
-    val updatedMessage = lastNode.currentMessage.finishPendingTools(::cancelToolByUser)
+    var updatedMessage = lastNode.currentMessage.finishPendingTools(::cancelToolByUser)
+    // 停止/移除时把未完成的思考时间戳补上：否则思考条的实时计时永远加下去（finishedAt 一直是 null）
+    updatedMessage = updatedMessage.copy(parts = updatedMessage.parts.map { part ->
+        if (part is UIMessagePart.Reasoning && part.finishedAt == null) {
+            part.copy(finishedAt = Clock.System.now())
+        } else {
+            part
+        }
+    })
     if (updatedMessage === lastNode.currentMessage) return null
     return upsertMessage(lastNode.id, updatedMessage)
 }

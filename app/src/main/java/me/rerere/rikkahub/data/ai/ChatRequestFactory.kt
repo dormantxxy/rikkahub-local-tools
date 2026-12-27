@@ -355,10 +355,16 @@ class ChatRequestFactory(
             val current = expertRun ?: return
             // 终态幂等：移除与停止生成竞争时先到先得，绝不覆盖已写入的终态
             if (current.status != "running") return
+            val now = System.currentTimeMillis()
             val finished = current.copy(
                 status = status,
                 error = error,
-                finishedAt = System.currentTimeMillis(),
+                finishedAt = now,
+                // 结束时给所有未完成的步骤补上完成时间：否则最后一条思考步骤没有 finishedAt，
+                // 详情页会把它当成仍在运行，实时计时永远加下去（移除/中止场景必现）
+                steps = current.steps.map { st ->
+                    if (st.finishedAt == null) st.copy(finishedAt = now) else st
+                },
             )
             expertRun = finished
             // 从取消注册表注销（幂等 + 身份校验），让移除路径查无活跃任务
