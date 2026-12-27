@@ -24,7 +24,7 @@ private const val MAX_EXPERT_RESULT_CHARS = 12_000
  * [runExpert] 负责真正跑子代理并返回最终文本；专家在自己的上下文里执行，工具调用不会写进主对话，
  * 主对话只留下这一条工具结果，避免长任务把上下文撑爆。
  *
- * 标记了 [Tool.parallelizable]：同一步里多个 send_message 会被 AgentLoop 并发执行（最多 3 个同时跑），
+ * 标记了 [Tool.parallelizable]：同一步里多个 send_message 会被 AgentLoop 并发执行（不设并发上限），
  * 并通过 [Tool.executeWithId] 拿到 toolCallId，给专家运行记录（expert_runs）当主键。
  */
 fun buildExpertDispatchTool(

@@ -8,8 +8,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -31,12 +29,6 @@ import kotlin.time.TimeSource
 
 // 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
-
-// 并发执行可并发工具时的上限，避免同一 provider 被并发打限流
-private const val PARALLEL_TOOL_LIMIT = 3
-
-// 进程级共享：多会话/多步同时派发专家时也共用这个上限
-private val parallelToolSemaphore = Semaphore(PARALLEL_TOOL_LIMIT)
 
 private sealed interface ParallelToolEvent {
     data class Started(val index: Int, val at: Instant) : ParallelToolEvent
@@ -217,18 +209,16 @@ internal class AgentLoop(
             }
             return
         }
-        // 不提前标 startedAt：拿到信号量真正开跑时才标，排队中的专家不算耗时。
+        // 不提前标 startedAt：协程真正开跑时才标，避免等待调度的时间算进耗时。
         // 开跑/结束事件由单协程顺序写回消息状态（谁先完成谁先更新）；取消时也把已完成结果写回
         coroutineScope {
             val events = Channel<ParallelToolEvent>(Channel.UNLIMITED)
             val jobs = tools.mapIndexed { index, tool ->
                 launch(Dispatchers.IO) {
                     try {
-                        parallelToolSemaphore.withPermit {
-                            events.send(ParallelToolEvent.Started(index, Clock.System.now()))
-                            val output = execute(tool)
-                            events.send(ParallelToolEvent.Finished(index, output, Clock.System.now()))
-                        }
+                        events.send(ParallelToolEvent.Started(index, Clock.System.now()))
+                        val output = execute(tool)
+                        events.send(ParallelToolEvent.Finished(index, output, Clock.System.now()))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
