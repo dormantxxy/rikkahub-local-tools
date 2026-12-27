@@ -1,31 +1,43 @@
-RikkaHub 3.1.1
+## 分支说明
 
-本次修改：
-- 修复模型选择弹窗：跟手下拉关闭只保留在搜索框上方的把手区域；模型列表内下滑（含快速滑动的惯性）不会误关弹窗。
-- 模型搜索改为只搜索当前选中的服务商，不再全局搜索；收藏列表同步限定在当前服务商内。
-- 修复文本选中后恢复选区导致的闪退（getPathForRange start > end），改为不保存选区状态。
+这是 `main` 分支的最后一个发布（v3.1.1-build78，源码 HEAD 6f1f5137，对应 Actions #78）。代码基于官方 RikkaHub 3.1.1，包名仍为 `me.rerere.rikkahub`，用仓库内固定签名，可覆盖安装同签名的旧构建。
 
-基于官方 3.1.1 定制，重点增强本地工具、工具链环境、扩展商店和工作区能力。
+本分支的方向是在官方聊天功能之上，加入面向 Android 本机的命令执行、Termux 风格工具链、在线扩展商店，以及不依赖 Rootfs 的工具链工作区。官方 3.4.1 的 Phone Use、后台 Shell、首页与聊天列表重构、数据库 33–35 迁移等改动尚未合入，详见下方「相比官方 3.4.1 的更新」。
 
-主要内容：
-- 本地工具：run_shell / run_cli / manage_files / search_code / list_file_tree / web_fetch / 截屏 / 日志 / 应用管理。
-- 工具链：统一 Termux-like prefix，支持 git / python / node / apktool / kotlinc 等扩展；PATH 自动覆盖 lib/opt 子目录。
-- 扩展商店：在线索引、依赖自动安装、国内镜像加速、安装进度显示。
-- 工作区：支持工具链工作区、Rootfs、SSH；Rootfs / SSH 下自动隐藏设备级工具。
-- 文件工具：manage_files 支持批量 replace / patch / copy / move 等，写入边界与备份路径校验更严格。
-- 输入与界面：input_text 支持中文等非 ASCII 字符；模型选择弹窗与扩展商店 UI 优化。
+附件为 arm64-v8a、x86_64、universal 三个 ABI 的 release APK，以及当前 commit 的源码压缩包。
 
-修复：
-- JVM 临时目录问题，apktool / kotlinc / dex2jar 可正常运行。
-- swipe / ui_dump 偶发失败自动重试。
-- run_shell 多行脚本与 sh -c 自动分流到工具链环境。
-- screencap 等系统命令与 prefix 工具并存时的动态库冲突。
-- 设备命令审批同时覆盖 run_shell 与 run_cli。
-- 已安装扩展清单自愈、卸载残留与空目录清理。
+## 相比官方 3.4.1 的更新
 
-使用提示：
-- 开启本地工具：设置 → 助手 → 选择助手 → 本地工具。
-- 安装扩展：左侧抽屉 → 扩展商店。
-- root / Shizuku 权限缺失时，相关工具不会暴露给 AI。
-- 未绑定工作区：/storage/emulated/0/RikkaHub/tmp
-- 工具链工作区：/storage/emulated/0/RikkaHub/workspaces/<id>/files
+- 基线：官方 3.1.1（versionName 3.1.1，versionCode 跟随 Actions 构建号）。本分支未同步官方 3.2–3.4.1 的主线改动。
+- 本地工具（设置 → 助手 → 本地工具）：在官方的 JavaScript、时间、剪贴板、TTS、提问、屏幕使用时间、日历、图表之外，新增 11 个开关，对应 17 个工具：
+  - 命令：`run_shell`（系统命令，命中已安装扩展命令的多行脚本、`sh -c` 和脚本内容会自动转到工具链环境）、`run_cli`（固定走工具链环境）；
+  - 文件：`manage_files`（15 种操作，支持 glob 批量替换/补丁、备份、dry_run）、`search_code`、`list_file_tree`；
+  - 网络与设备：`web_fetch`、`screenshot`、`logcat`、`tap`、`swipe`、`input_text`（支持中文等非 ASCII 字符）、`ui_dump`、`manage_apps`；
+  - 工具链查询：`env_info`、`pkg_search`、`pkg_install`、`pkg_uninstall`。
+- 权限边界：设备命令、UI 自动化、截屏、日志、应用管理需要 root 或 Shizuku；没有权限时这些工具不会出现在模型可用工具列表里，进入本地工具设置页也会自动去掉已勾选的无权选项。助手设置里的「设备命令审批」同时作用于 `run_shell` 与 `run_cli`，「文件写入审批」管理写好工作区之外的路径，两者默认关闭。
+- 工具链环境：统一 Termux 风格 prefix，按扩展记录文件归属，卸载时精确清理并恢复被覆盖文件；PATH 自动覆盖 `lib/<name>/bin`、`opt/<name>/bin` 等子目录；设置 `JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=...`、HOME、TMPDIR、GIT_CONFIG_GLOBAL 等基础变量；单独维护 `.runtime-lib` 库目录隔离 Android 平台 stub 库，避免系统命令动态库冲突；root 下统一 `TMPDIR`/`HOME` 并 `unset LD_LIBRARY_PATH LD_PRELOAD`。
+- Shizuku：新增 AIDL UserService（`IShizukuShellService.aidl`、`ShizukuShellService.kt`）、`ShizukuProvider` 注册、权限监听与 R8 keep 规则，不依赖已私有化的 `Shizuku.newProcess`。
+- 扩展商店：左侧抽屉原「菜单 → 图像生成」入口改为「扩展商店」（`Screen.Toolchains`），扩展页也加了同名入口。商店在线拉取 Termux 官方仓库索引（约 3000+ 包，不在 APK 内打包），下载走国内 GitHub / Termux 镜像，支持 .deb 与 .mcext、SHA256 校验、依赖自动安装、安装进度、卸载级联清理与已安装清单自愈。
+- 工作区：新增 `TOOLCHAIN` 类型，文件放在 `/storage/emulated/0/RikkaHub/workspaces/<id>/files`（不可写时回退 App 私有目录），不需要 Rootfs、不提供交互式终端；目录被删后自动重建。绑定 Rootfs 或 SSH 工作区时，上述设备级本地工具全部隐藏，命令统一走工作区自身的 shell；绑定工具链工作区或未绑定工作区时使用设备级工具，并在对话提示词中写明真实目录和当前权限下可用的命令。
+- 系统文件访问：设置页新增「所有文件访问」授权入口。未绑定工作区的默认目录为：有高级权限且已授权时用 `/storage/emulated/0/RikkaHub/workspaces/default/files`，只有所有文件访问时用 `/storage/emulated/0/RikkaHub/tmp`，否则用 App 私有目录。
+- 聊天交互：模型选择弹窗的跟手下拉关闭只保留把手区域，列表滚动到边缘后的拖拽和惯性不再误关弹窗；搜索与收藏限定在当前选中的服务商；输入框有文字时回车直接发送并在生成期间排队，空输入加生成中才显示停止；手动压缩和自动压缩都改为对话中后台任务，与生成共用会话槽，支持停止取消，新消息排队等待。
+- 构建与精简：移除 Firebase Analytics/Crashlytics、捐赠页与赞助提醒、应用内更新检查；本地构建使用仓库内固定 keystore，版本号由 `RIKKAHUB_VERSION_BUMP` 注入。
+
+## 修复
+
+- 本地工具选项反序列化增加容错（`LenientLocalToolOptionListSerializer`）：遇到其它分支写入的未知工具类型（如 `browser`）时忽略该项，不再导致启动崩溃。
+- 文本选区恢复导致的绘制崩溃：替换为 `SafeSelectionContainer`，切后台或旋转屏幕后不恢复反向选区，避开 `getPathForRange` 的 `start > end` 异常。
+- 模型选择弹窗：列表惯性误关弹窗、下拉误关弹窗、搜索跨服务商与收藏列表不一致的问题已修复。
+- 工具链运行：`JAVA_TOOL_OPTIONS` 修复 JVM 临时目录（apktool / kotlinc / dex2jar）；`run_shell` 对多行脚本、`sh -c` 与子命令做扩展命令自动分流；`.runtime-lib` 修复系统命令与 prefix 库并存时的 `CANNOT LINK`；root 通道使用绝对路径 `/system/bin/su` 并递归清理子进程。
+- 文件工具：相对路径按工作区根解析；拦截 `cp`/`mv` 目标落在源目录内导致的无限递归；工作区目录丢失自动重建，不再永久停在错误状态。
+- 其他：扩展安装清单自愈、卸载残留清理；公共临时目录启动时按前缀清理，不再整目录删除；`AgentLoop` 工具异常完整堆栈只写日志，回传给模型的是短类名与错误信息；`WorkspaceReminderTransformer` 按权限和工作区类型如实说明可用工具与目录。
+
+## 使用提示
+
+- 开启设备工具：设置 → 助手 → 选择助手 → 本地工具；按需勾选命令、文件、UI 自动化等开关。
+- 安装扩展：左侧抽屉 → 扩展商店；首次进入需联网拉取索引。命令由 root 或 Shizuku 执行，可按设备情况二选一授权（Shizuku 需单独安装并授权）。
+- 需要让公共目录 `/storage/emulated/0/RikkaHub` 可写时，在设置页点「所有文件访问」跳转系统设置授权。
+- Rootfs 工作区与 SSH 工作区下设备级工具会自动隐藏；若要在宿主机上直接跑命令和改文件，请使用工具链工作区或不绑定工作区。
+- 设备命令审批、文件写入审批默认关闭；需要逐次确认风险命令时，在助手的本地工具页打开对应开关。
+- 三个 APK 用同一个固定签名，可从官方 3.1.1 或本分支旧构建直接覆盖安装；数据库schema 仍为 32，未包含官方 3.4.1 的 33–35 迁移，覆盖安装前建议先做一次备份。
+- 未绑定工作区默认目录：`/storage/emulated/0/RikkaHub/workspaces/default/files`（有高级权限且已授权）或 `/storage/emulated/0/RikkaHub/tmp`（仅有所有文件访问）；工具链工作区目录：`/storage/emulated/0/RikkaHub/workspaces/<id>/files`。
