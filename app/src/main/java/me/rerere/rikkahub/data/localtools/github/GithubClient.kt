@@ -67,7 +67,6 @@ class GithubClient(
 
     fun token(): String = tokenProvider().trim()
     fun workDir(): String = workDirProvider()
-    fun workDir(): String = workDirProvider()
 
     /** 归一化 repo：接受 owner/name、owner/name.git、github.com/owner/name 与完整 URL。 */
     fun parseRepo(input: String): String {
@@ -319,7 +318,7 @@ class GithubClient(
         val url = uploadUrl.substringBefore('{')
         val media = contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
         val target = runCatching {
-            url.toHttpUrl().newBuilder().addQueryParameter("name", name).build()
+            url.toHttpUrl().newBuilder().addQueryParameter("name", name).build().toString()
         }.getOrElse { url + "?name=" + URLEncoder.encode(name, "UTF-8") }
         val request = Request.Builder()
             .url(target)

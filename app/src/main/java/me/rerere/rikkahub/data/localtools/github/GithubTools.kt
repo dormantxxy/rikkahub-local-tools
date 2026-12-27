@@ -313,8 +313,7 @@ object GithubTools {
                         if (!resp.ok) {
                             val latest = c.call("GET", c.path("repos", repo, "contents", *path.split('/').toTypedArray()), mapOf("ref" to branch))
                             val remoteSha = if (latest.ok) latest.json.obj()?.str("sha").orEmpty() else ""
-                            return@tool resp.body + (if (remoteSha.isNotBlank()) "
-next: 远端最新 sha=$remoteSha，请重新 gh_file(action=read) 后再写" else "")
+                            return@tool resp.body + (if (remoteSha.isNotBlank()) "\nnext: 远端最新 sha=$remoteSha，请重新 gh_file(action=read) 后再写" else "")
                         }
                         val commit = resp.json.obj()?.obj("commit")?.str("sha").orEmpty()
                         "repo=$repo@$branch 已写入 $path commit=${commit.take(8)}"
