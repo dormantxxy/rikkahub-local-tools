@@ -288,7 +288,13 @@ internal class AgentLoop(
         }
 
     private suspend fun runTool(tool: UIMessagePart.Tool): List<UIMessagePart> = try {
-        val definition = findTool(tool.toolName) ?: error("Tool ${tool.toolName} not found")
+        val definition = findTool(tool.toolName) ?: run {
+            // 专家派发工具未注册 = 召唤清单已清空（全部移除或未召唤）：硬阻断，防止模型凭历史反复重试
+            if (tool.toolName == "send_message") {
+                return errorOutput("该工具当前不可用（专家已被移除或未召唤），请直接回答用户，不要再尝试调用")
+            }
+            error("Tool ${tool.toolName} not found")
+        }
         val args = runCatching { json.parseToJsonElement(tool.input.ifBlank { "{}" }) }
             .getOrElse { error("Invalid tool arguments JSON for ${tool.toolName}: ${it.message}") }
         val executeWithId = definition.executeWithId

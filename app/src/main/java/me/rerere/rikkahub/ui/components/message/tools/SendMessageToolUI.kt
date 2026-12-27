@@ -40,7 +40,7 @@ import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.UserMultiple
+import me.rerere.hugeicons.stroke.Message02
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.model.ExpertRun
@@ -72,7 +72,7 @@ object SendMessageToolUI : ToolUIRenderer {
 
     override val acceptsRawOutput: Boolean get() = true
 
-    override fun icon(context: ToolUIContext): ImageVector = HugeIcons.UserMultiple
+    override fun icon(context: ToolUIContext): ImageVector = HugeIcons.Message02
 
     @Composable
     override fun title(context: ToolUIContext): String {
@@ -83,8 +83,30 @@ object SendMessageToolUI : ToolUIRenderer {
         LaunchedEffect(key) {
             if (key != null) name = repo.getRun(key)?.expertName
         }
-        val resolved = name ?: parseExpertName(context.tool.output)
-        return if (!resolved.isNullOrBlank()) "专家：$resolved" else "派发给专家"
+        val removed = getStringContent(context.content, "status") == "removed"
+        // 三级解析：运行记录 → 输出标签 → 入参 expert_id 反查专家库（与 handle 兜底逻辑一致）
+        val resolved = name
+            ?: parseExpertName(context.tool.output)
+            ?: resolveExpertNameFromArguments(context)
+        val base = "派发给" + (resolved?.takeIf { it.isNotBlank() } ?: "专家")
+        return when {
+            removed -> "$base · 已中止"
+            context.loading -> "$base…"
+            else -> base
+        }
+    }
+
+    /** 入参 expert_id 反查专家库：id 精确匹配 → 名字忽略大小写匹配（与 ExpertTool.handle 兜底一致） */
+    @Composable
+    private fun resolveExpertNameFromArguments(context: ToolUIContext): String? {
+        val id = getStringContent(context.arguments, "expert_id") ?: return null
+        if (id.isBlank()) return null
+        val settingsStore: me.rerere.rikkahub.data.datastore.SettingsStore = koinInject()
+        val settings = settingsStore.settingsFlow.collectAsState().value
+        return remember(id, settings) {
+            settings.experts.firstOrNull { it.id.toString() == id }?.name
+                ?: settings.experts.firstOrNull { it.name.isNotBlank() && it.name.equals(id, ignoreCase = true) }?.name
+        }
     }
 
     override fun hasSummary(context: ToolUIContext): Boolean = taskText(context).isNotBlank()
@@ -372,6 +394,7 @@ private fun runStatusLabel(status: String): String = when (status) {
     "failed" -> "失败"
     "timeout" -> "超时中止"
     "cancelled" -> "已取消"
+    "removed_by_user" -> "已被移除 · 任务中止"
     "interrupted" -> "已中断"
     "awaiting_approval" -> "需要审批已中止"
     "step_limit" -> "达到步数上限"

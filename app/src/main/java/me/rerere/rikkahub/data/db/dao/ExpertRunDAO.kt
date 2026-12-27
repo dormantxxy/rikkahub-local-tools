@@ -17,6 +17,12 @@ interface ExpertRunDAO {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ExpertRunEntity)
 
+    @Query(
+        "UPDATE expert_runs SET status = 'interrupted', error = :error, finishedAt = :now " +
+            "WHERE status IN ('running', 'awaiting_approval')",
+    )
+    suspend fun interruptRunning(error: String, now: Long)
+
     @Query("DELETE FROM expert_runs WHERE conversationId = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
 }

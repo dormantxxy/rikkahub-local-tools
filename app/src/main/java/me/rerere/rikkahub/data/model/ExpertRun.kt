@@ -30,7 +30,7 @@ data class ExpertRun(
     val expertName: String = "",
     val expertIcon: String = "",
     val modelName: String = "",
-    /** running | completed | failed | timeout | cancelled | awaiting_approval | step_limit | paused */
+    /** running | completed | failed | timeout | cancelled | removed_by_user | interrupted | awaiting_approval | step_limit | paused */
     val status: String = "running",
     val steps: List<ExpertRunStep> = emptyList(),
     val error: String = "",

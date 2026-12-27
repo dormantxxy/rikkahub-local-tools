@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
@@ -126,6 +128,8 @@ class ChatRequestFactory(
     private val skillManager: me.rerere.rikkahub.data.skills.SkillManager,
     private val settingsStore: SettingsStore,
     private val expertRunRepository: ExpertRunRepository,
+    private val expertRemovalLedger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
+    private val expertRunRegistry: ExpertRunRegistry,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -214,7 +218,12 @@ class ChatRequestFactory(
             expertExtraSkills = expertExtraSkills,
         )
         if (experts.isEmpty()) return base
-        val dispatchTool = buildExpertDispatchTool(experts) { toolCallId, expert, task ->
+        val dispatchTool = buildExpertDispatchTool(
+            experts = experts,
+            teams = teams,
+            isExpertAvailable = { expertId -> !expertRemovalLedger.isRemoved(conversation.id, expertId) },
+            removedExpertsBlock = { buildRemovedExpertsBlock(conversation.id, expertRemovalLedger) },
+        ) { toolCallId, expert, task ->
             runExpert(base, expert, task, toolCallId)
         }
         return base.copy(
@@ -337,15 +346,27 @@ class ChatRequestFactory(
         } else {
             null
         }
+        // 注册取消信号：用户移除该专家时 signal 完成 → 内部取消收集（不外传，不杀主轮）
+        val removalSignal = if (trackingId != null) {
+            expertRunRegistry.register(context.conversationId, expert.id, runId!!)
+        } else null
         suspend fun finishRun(status: String, error: String = "") {
             val current = expertRun ?: return
+            // 终态幂等：移除与停止生成竞争时先到先得，绝不覆盖已写入的终态
+            if (current.status != "running") return
             val finished = current.copy(
                 status = status,
                 error = error,
                 finishedAt = System.currentTimeMillis(),
             )
             expertRun = finished
-            expertRunRepository.finish(finished)
+            // 从取消注册表注销（幂等），让移除路径查无活跃任务
+            if (trackingId != null) {
+                expertRunRegistry.unregister(context.conversationId, expert.id, runId!!)
+            }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                expertRunRepository.finish(finished)
+            }
         }
 
         // 流式时事件很密：内存实时状态每次都更新，落库节流到 800ms 一次（结束/取消时一定落最终状态）
@@ -364,33 +385,64 @@ class ChatRequestFactory(
 
         var finishReason: AgentFinishReason? = null
         var result = ""
-        val finishedInTime = try {
-            kotlinx.coroutines.withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
-                runAgent(request, hooks).collect { event ->
-                    when (event) {
-                        is AgentEvent.MessageUpdated -> applyMessage(event.message)
+        var failedMessage: String? = null
+        var timeoutHit = false
+        var removedByUser = false
+        try {
+            kotlinx.coroutines.coroutineScope {
+                val collectJob = launch {
+                    try {
+                        val timedOut = kotlinx.coroutines.withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
+                            runAgent(request, hooks).collect { event ->
+                                when (event) {
+                                    is AgentEvent.MessageUpdated -> applyMessage(event.message)
 
-                        is AgentEvent.Finished -> {
-                            finishReason = event.reason
-                            result = event.message.toText()
-                            // 最终步骤直接写进本地记录，随后的 finishRun 一定会落库
-                            expertRun = expertRun?.copy(steps = event.message.toExpertRunSteps())
+                                    is AgentEvent.Finished -> {
+                                        finishReason = event.reason
+                                        result = event.message.toText()
+                                        // 最终步骤直接写进本地记录，随后的 finishRun 一定会落库
+                                        expertRun = expertRun?.copy(steps = event.message.toExpertRunSteps())
+                                    }
+
+                                    else -> Unit
+                                }
+                            }
+                        } == null
+                        if (timedOut) timeoutHit = true
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (removedByUser) {
+                            // 专家被移除：写回终态并正常返回，不向 AgentLoop 外传取消（避免并行循环死等）
+                            finishRun("removed_by_user", "专家已被用户移除，任务中止")
+                        } else {
+                            // 用户点了停止，往上抛，让主对话也一起收尾；运行记录标记取消
+                            finishRun("cancelled")
+                            throw e
                         }
-
-                        else -> Unit
+                    } catch (e: Throwable) {
+                        val message = "专家执行出错：${e.message ?: e.javaClass.simpleName}"
+                        finishRun("failed", message)
+                        failedMessage = message
                     }
                 }
-            } != null
+                removalSignal?.let { sig ->
+                    launch {
+                        sig.await()
+                        removedByUser = true
+                        collectJob.cancel()
+                    }
+                }
+                collectJob.join()
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            // 用户点了停止，往上抛，让主对话也一起收尾；运行记录标记取消
-            finishRun("cancelled")
+            // 外部取消（停止生成）：finishRun 已在收集协程里完成，这里继续向上传播
             throw e
-        } catch (e: Throwable) {
-            val message = "专家执行出错：${e.message ?: e.javaClass.simpleName}"
-            finishRun("failed", message)
-            return message
         }
-        if (!finishedInTime) {
+        failedMessage?.let { return it }
+        if (removedByUser) {
+            finishRun("removed_by_user", "专家已被用户移除，任务中止")
+            return "专家已被用户移除，任务中止。请基于其它专家的已完成结果或你自己的能力直接答复用户，不要再次派发给该专家。"
+        }
+        if (timeoutHit) {
             val message = "[专家超过 ${EXPERT_TIMEOUT_MS / 60_000} 分钟未完成，已中止]"
             finishRun("timeout", message)
             return message
@@ -672,6 +724,24 @@ private fun String.escapePromptText(): String =
  * 召唤了专家团时，额外追加团队段：主理人提示词（工作流/质量关卡）+ 成员清单 + 团队铁律。
  * 用户只需在输入框写需求；召唤了哪些专家，由模型自己判断该派给谁。
  */
+/** 被移除专家提示块：每步 live 读台账，让主模型明确知道哪些专家已不可用 */
+private fun buildRemovedExpertsBlock(
+    conversationId: Uuid,
+    ledger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
+): String {
+    val removed = ledger.removedOf(conversationId)
+    if (removed.isEmpty()) return ""
+    return buildString {
+        appendLine("<removed_experts>")
+        appendLine("以下专家已被用户移除，不再可用：")
+        removed.forEach { (id, name) ->
+            appendLine("- expert_id: $id  name: ${name.escapePromptText()}")
+        }
+        appendLine("不要再调用 send_message 派发给这些专家；相关未完成任务请改派其他可用专家，或直接回答用户。")
+        append("</removed_experts>")
+    }
+}
+
 internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
     teams: List<ExpertTeam> = emptyList(),

@@ -129,6 +129,9 @@ val appModule = module {
         )
     }
 
+    single { me.rerere.rikkahub.data.repository.ExpertRemovalLedger() }
+    single { me.rerere.rikkahub.data.ai.ExpertRunRegistry() }
+
     single {
         ChatRequestFactory(
             context = get(),
@@ -142,6 +145,8 @@ val appModule = module {
             skillManager = get(),
             settingsStore = get(),
             expertRunRepository = get(),
+            expertRemovalLedger = get(),
+            expertRunRegistry = get(),
         )
     }
 
@@ -161,6 +166,8 @@ val appModule = module {
             folderRepository = get(),
             backgroundShellManager = get(),
             draftStore = get(),
+            expertRunRegistry = get(),
+            removalLedger = get(),
         )
     }
 

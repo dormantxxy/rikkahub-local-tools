@@ -22,6 +22,15 @@ import me.rerere.rikkahub.data.model.ExpertRunStep
  * 只给界面看，不进入发给模型的上下文。
  */
 class ExpertRunRepository(private val dao: ExpertRunDAO) {
+    /** 终态落库后的延迟移除用独立作用域，不阻塞调用方（被取消的协程也能完成落库） */
+    private val cleanupScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.Default,
+    )
+
+    init {
+        // 启动孤儿清理：进程死亡后 DB 里残留的 running 记录标记为已中断（绝不恢复执行）
+        cleanupScope.launch { interruptOrphans() }
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -56,20 +65,32 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         persist(run)
     }
 
-    /** 结束：先落最终状态，等界面稳 3 秒再从活跃表移除（期间详情页沿用内存里的运行记录，不会闪回无记录） */
+    /**
+     * 结束：立即落最终状态，3 秒后才从活跃表移除（期间详情页沿用内存里的运行记录，不会闪回无记录）。
+     * 3 秒等待放在独立作用域里调度，不阻塞调用方——被取消的协程（如移除专家）也能立刻完成落库。
+     */
     suspend fun finish(run: ExpertRun) {
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching { dao.upsert(run.toEntity()) }
                 .onFailure { Log.w(TAG, "finish expert run ${run.id} failed", it) }
         }
-        withContext(NonCancellable) {
+        cleanupScope.launch {
             delay(3000)
+            _activeRuns.update { it - run.id }
         }
-        _activeRuns.update { it - run.id }
+    }
+
+    /** 启动孤儿清理：DB 里残留的运行中记录一律标记为已中断（进程死亡后 registry 内存态已丢失） */
+    suspend fun interruptOrphans() {
+        withContext(Dispatchers.IO) {
+            runCatching { dao.interruptRunning(ERROR_ORPHAN, System.currentTimeMillis()) }
+                .onFailure { Log.w(TAG, "interrupt orphan expert runs failed", it) }
+        }
     }
 
     companion object {
         private const val TAG = "ExpertRunRepository"
+        private const val ERROR_ORPHAN = "应用退出导致任务中断"
     }
 
     private fun ExpertRun.toEntity() = ExpertRunEntity(

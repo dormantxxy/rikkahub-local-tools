@@ -29,6 +29,11 @@ private const val MAX_EXPERT_RESULT_CHARS = 12_000
  */
 fun buildExpertDispatchTool(
     experts: List<Expert>,
+    teams: List<me.rerere.rikkahub.data.model.ExpertTeam> = emptyList(),
+    /** live 校验：召唤快照之外再查一次移除台账，被移除的专家当轮内立即拒绝派发 */
+    isExpertAvailable: (kotlin.uuid.Uuid) -> Boolean = { true },
+    /** 每步注入系统提示词的「已被移除专家」提示块（live 读台账） */
+    removedExpertsBlock: () -> String = { "" },
     runExpert: suspend (toolCallId: String, expert: Expert, task: String) -> String,
 ): Tool {
     suspend fun handle(toolCallId: String, args: JsonElement): List<UIMessagePart> {
@@ -38,16 +43,43 @@ fun buildExpertDispatchTool(
         val expert = experts.firstOrNull { it.id.toString() == expertId }
             // 模型偶尔会把 name 当 id 传过来，按名字兜底匹配一次
             ?: experts.firstOrNull { it.name.isNotBlank() && it.name.equals(expertId, ignoreCase = true) }
-        return when {
-            expert == null -> listOf(
+        // live 校验：被移除的专家当轮内立即拒绝派发（含名字兜底匹配命中者）
+        if (expert != null && !isExpertAvailable(expert.id)) {
+            return listOf(
                 UIMessagePart.Text(
                     buildJsonObject {
-                        put("error", "未知的 expert_id：$expertId")
-                        put("available_experts", experts.joinToString { "${it.id}(${it.name})" })
+                        put("error", "专家 ${expert.name} 已被用户移除，禁止重试。请直接回答用户，或改派其他可用专家")
                     }.toString()
                 )
             )
-
+        }
+        // 未命中专家：区分「传了团名」与「完全未知」，都一次纠正、禁止重试
+        if (expert == null) {
+            val team = teams.firstOrNull { it.name.equals(expertId, true) || it.id.toString() == expertId }
+            if (team != null) {
+                val members = team.expertIds.mapNotNull { id -> experts.firstOrNull { it.id == id } }
+                return listOf(
+                    UIMessagePart.Text(
+                        buildJsonObject {
+                            put("error", "「$expertId」是专家团名称，不是 expert_id。请派发给团内具体成员，不要传团名")
+                            put("team_members", members.joinToString { "${it.id}(${it.name})" })
+                        }.toString()
+                    )
+                )
+            }
+            return listOf(
+                UIMessagePart.Text(
+                    buildJsonObject {
+                        put(
+                            "error",
+                            "未知的 expert_id：$expertId。可用专家：${experts.joinToString { "${it.id}(${it.name})" }}。" +
+                                "请改用上列 expert_id 之一，或直接回答用户；不要重复使用无效 id",
+                        )
+                    }.toString()
+                )
+            )
+        }
+        return when {
             message.isBlank() -> listOf(
                 UIMessagePart.Text(buildJsonObject { put("error", "message 不能为空") }.toString())
             )
@@ -91,10 +123,13 @@ fun buildExpertDispatchTool(
             专家看不到当前对话的历史，因此 message 要写成完整、自包含的任务说明。
             expert_id 必须是「可用专家」列表里列出的 id（写名字也可以）。
             互不依赖的任务可以在同一步里一次发出多个 send_message 调用并行派发。
+            派发给已被用户移除的专家会被立即中止并拒绝，不要对同一专家重复派发。
         """.trimIndent(),
         parallelizable = true,
         execute = { args -> handle(kotlin.uuid.Uuid.random().toString(), args) },
         executeWithId = { toolCallId, args -> handle(toolCallId, args) },
+        // 每步系统提示词注入「已被移除专家」块：主对话与子代理的 prepareStep 都会拼接工具 systemPrompt
+        systemPrompt = { _, _ -> removedExpertsBlock() },
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {

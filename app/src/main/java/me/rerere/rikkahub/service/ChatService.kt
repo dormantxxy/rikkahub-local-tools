@@ -129,6 +129,8 @@ class ChatService(
     private val folderRepository: FolderRepository,
     private val backgroundShellManager: BackgroundShellManager,
     private val draftStore: ChatDraftStore,
+    private val expertRunRegistry: me.rerere.rikkahub.data.ai.ExpertRunRegistry,
+    private val removalLedger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
 ) {
     /** 一次 agent 运行发给模型的消息，和回复要写进的节点 */
     private class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
@@ -1334,7 +1336,34 @@ class ChatService(
         // 单专家直接模式只在恰好一位专家、没召唤团时有效，条件不满足一律当派发模式存
         val normalizedDirect = expertDirect && expertIds.size == 1 && expertTeamIds.isEmpty()
         val hasSummoned = expertIds.isNotEmpty() || expertTeamIds.isNotEmpty()
+        var directExpertRemoved = false
         withLoadedSession(conversationId) { session ->
+            // 差集在 synchronized 的最新会话状态上计算：连续快速移除也不会丢更新
+            val before = session.state.value
+            val settings = settingsStore.settingsFlow.value
+            fun summonedOf(conv: me.rerere.rikkahub.data.model.Conversation): Set<Uuid> =
+                conv.expertIds.toSet() + settings.expertTeams
+                    .filter { it.id in conv.expertTeamIds }.flatMap { it.expertIds }
+
+            val oldSummoned = summonedOf(before)
+            val newSummoned = expertIds.toSet() + settings.expertTeams
+                .filter { it.id in expertTeamIds }.flatMap { it.expertIds }
+            val removedExpertIds = oldSummoned - newSummoned
+
+            // 直接聊专家被移除/切换 = 立即停止当前生成（专家没了，继续输出没有意义）
+            directExpertRemoved = before.expertDirect &&
+                (before.expertIds.toList() != expertIds || before.expertTeamIds.toList() != expertTeamIds)
+
+            // 取消被移除专家的活跃子代理（移除信号在 runExpert 内部消化，不影响其它专家与主轮）
+            if (removedExpertIds.isNotEmpty()) {
+                expertRunRegistry.cancelExperts(conversationId, removedExpertIds)
+            }
+            removedExpertIds.forEach { id ->
+                removalLedger.markRemoved(conversationId, id, settings.experts.firstOrNull { it.id == id }?.name ?: "未知专家")
+            }
+            // 重新召唤的专家清出台账（提示词块随之消失）
+            newSummoned.forEach { removalLedger.clear(conversationId, it) }
+
             session.updateMetadata(
                 transform = { conv ->
                     conv.copy(
@@ -1357,10 +1386,19 @@ class ChatService(
             )
             if (!session.existsInDatabase) session.flush()
         }
+        // 直接聊专家被移除：等同停止生成（保留已生成部分），主轮立即收尾
+        if (directExpertRemoved) {
+            stopGeneration(conversationId)
+        }
     }
 
     /** 开关当前会话的「AI 生成专家」工具（会话级，持久化）；与已召唤的专家/团互斥 */
     suspend fun updateExpertCreator(conversationId: Uuid, enabled: Boolean) {
+        if (enabled) {
+            // 开启 AI 生成 = 隐式批量移除全部召唤的专家/团：走同一取消管线，不留窗口
+            expertRunRegistry.cancelConversation(conversationId)
+            removalLedger.clearAll(conversationId)
+        }
         withLoadedSession(conversationId) { session ->
             session.updateMetadata(
                 transform = { conv ->
@@ -1505,6 +1543,9 @@ class ChatService(
      * 还停在这个会话上的页面看到的是空会话，之后再发消息会新建记录，不会写回已删除的那条。
      */
     suspend fun deleteConversation(conversationId: Uuid) {
+        // 清理取消注册表与移除台账（内存态）
+        expertRunRegistry.cancelConversation(conversationId)
+        removalLedger.clearAll(conversationId)
         val session = sessionManager.getOrCreate(conversationId)
         discardQueuedMessages(session)
         session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
