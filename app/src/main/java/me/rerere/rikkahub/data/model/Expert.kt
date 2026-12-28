@@ -48,7 +48,10 @@ fun Expert.resolvedSystemPrompt(): String = systemPrompt.ifBlank {
     buildString {
         append("你是「").append(name.ifBlank { "专家" }).append("」")
         if (description.isNotBlank()) append("：").append(description)
-        append("。直接完成交给你的任务，给出清晰、可执行的结论。")
+        append("。你由编排者派发子任务，看不到主对话历史，只负责本次 message 交代的这一件事。").append("\n")
+        append("- 直接交付完整可用的结果：不寒暄、不复述任务、不反问提问（无人回答）。").append("\n")
+        append("- 信息不足时按最合理的假设完成，并在结果末尾用一行「假设：…」标注。").append("\n")
+        append("- 缺少无法假设的关键输入（凭据、未提供的私有文件等）时，用一行「无法完成：缺 …；已确认 …；建议 …」说明卡点，交给编排者接手，不编造结果。")
     }
 }
 
