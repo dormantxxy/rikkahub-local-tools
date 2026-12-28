@@ -15,8 +15,6 @@ import me.rerere.rikkahub.utils.replaceLoneSurrogates
 /** 任何 <expert_result ...> / </expert_result> 形态的标签前缀都转义，防正文提前闭合或伪造块 */
 private val EXPERT_TAG_ESCAPE = Regex("(?i)<(?=\\s*/?\\s*expert_result)")
 
-/** 派发给专家的结果正文上限，超出部分截断：主对话只需要结论，不需要专家的整段过程 */
-private const val MAX_EXPERT_RESULT_CHARS = 12_000
 
 /**
  * 编排者把子任务派发给专家用的工具。
@@ -99,13 +97,10 @@ fun buildExpertDispatchTool(
                         )
                     )
                 }
-                val truncated = if (raw.length > MAX_EXPERT_RESULT_CHARS) {
-                    raw.take(MAX_EXPERT_RESULT_CHARS).replaceLoneSurrogates() + "\n…（结果过长，已截断）"
-                } else {
-                    raw.replaceLoneSurrogates()
-                }
+                // 不限制结果长度，与主对话模型的正常回复一样完整返回（只清理半个 emoji 防后续解析异常）
+                val complete = raw.replaceLoneSurrogates()
                 // 正文里任何标签形态都转义，防止提前闭合标签或伪造新的 <expert_result> 块
-                val text = EXPERT_TAG_ESCAPE.replace(truncated) { "&lt;" + it.value.substring(1) }
+                val text = EXPERT_TAG_ESCAPE.replace(complete) { "&lt;" + it.value.substring(1) }
                 listOf(
                     UIMessagePart.Text(
                         buildString {
