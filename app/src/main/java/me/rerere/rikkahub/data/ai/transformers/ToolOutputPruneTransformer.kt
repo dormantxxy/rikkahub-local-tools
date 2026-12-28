@@ -71,6 +71,8 @@ object ToolOutputPruneTransformer {
     }
 
     private fun UIMessagePart.Tool.isLargeOutput(): Boolean {
+        // 专家派发结果可能很长且后续仍需引用，保持完整不替换为占位行
+        if (toolName == "send_message") return false
         if (output.any { it is UIMessagePart.Image }) return true
         val chars = output.filterIsInstance<UIMessagePart.Text>().sumOf { it.text.length }
         return chars >= MIN_PRUNE_CHARS
