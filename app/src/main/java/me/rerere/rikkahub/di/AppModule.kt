@@ -147,6 +147,8 @@ val appModule = module {
             expertRunRepository = get(),
             expertRemovalLedger = get(),
             expertRunRegistry = get(),
+            skillMarket = get(),
+            httpClient = get(),
         )
     }
 
