@@ -718,8 +718,8 @@ private const val EXPERT_CREATOR_HINT =
         "专家与团：list_expert_studio、create_expert、update_expert、delete_expert、save_expert_team、delete_expert_team；" +
         "技能市场：search_skill_market、install_market_skill；网络或工作区技能：install_skill_from_url、install_skill_from_path、create_skill_from_content；" +
         "已安装技能维护：read_expert_skill、edit_expert_skill、uninstall_expert_skill。\n" +
-        "规则：1）用户明确要求时才操作，没要求不主动做；定位已有专家或团先查 list_expert_studio 并按名字匹配，不要臆造名字或编号；\n" +
-        "2）技能装上只是进已安装列表，要让某位专家用上必须给它 enabled_skills 或在安装工具传 assign_to；技能名取安装返回的 installed_name；\n" +
+        "规则：1）用户明确要求时才操作，没要求不主动做；定位专家、专家团、成员或指定模型一律按名称（name / member_names / assign_to / chat_model）传参，不用填编号类参数；\n" +
+        "2）技能装上只是进已安装列表，要让某位专家用上必须给它 enabled_skills 或在安装工具传 assign_to（填专家名称）；技能名取安装返回的 installed_name；\n" +
         "3）修改专家只传要改的字段；新建的专家/团和已装技能只进列表，用户勾选后才参与当前对话。"
 
 private const val CONTINUATION_HINT =
