@@ -27,6 +27,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.agent.RetryAttempt
@@ -60,7 +64,9 @@ import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.EXPERT_RUN_METADATA_KEY
 import me.rerere.rikkahub.data.model.bindConfig
+import me.rerere.rikkahub.data.model.encodeExpertRunPayload
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
 import me.rerere.rikkahub.data.model.deleteMessage
 import me.rerere.rikkahub.data.model.editMessage
@@ -131,6 +137,7 @@ class ChatService(
     private val draftStore: ChatDraftStore,
     private val expertRunRegistry: me.rerere.rikkahub.data.ai.ExpertRunRegistry,
     private val removalLedger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
+    private val expertRunRepository: me.rerere.rikkahub.data.repository.ExpertRunRepository,
 ) {
     /** 一次 agent 运行发给模型的消息，和回复要写进的节点 */
     private class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
@@ -792,7 +799,13 @@ class ChatService(
                             is AgentEvent.MessageUpdated -> {
                                 // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
                                 session.processingStatus.value = null
-                                session.update { it.upsertMessage(replyNodeId, event.message) }
+                                val enrichedMessage = attachExpertRunMetadata(
+                                    message = event.message,
+                                    currentConversation = session.state.value,
+                                    replyNodeId = replyNodeId,
+                                    conversationId = conversationId,
+                                )
+                                session.update { it.upsertMessage(replyNodeId, enrichedMessage) }
                                 session.replyMessageId.value = event.message.id
                                 // 通知等边缘副作用由 ChatNotificationManager 消费；
                                 // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
@@ -903,6 +916,58 @@ class ChatService(
             )
             return TurnResult.Failed
         }
+    }
+
+    /**
+     * 专家卡片像普通工具卡片一样把详情存在自己的 Tool.metadata 里（随消息落库/Fork 跟随消息）：
+     * 只在 send_message 工具已执行完、且内存实时表里已有终态时编码一次写入，绝不查数据库；
+     * 同时保留当前会话已写入的同 key 值，防止后续 AgentLoop 事件携带旧副本时把它冲掉。
+     * metadata 不进入 Provider 的 tool result 转换，发给模型的内容仍只有 input 和 output。
+     */
+    private fun attachExpertRunMetadata(
+        message: UIMessage,
+        currentConversation: Conversation,
+        replyNodeId: Uuid,
+        conversationId: Uuid,
+    ): UIMessage {
+        if (message.parts.none { it is UIMessagePart.Tool && it.toolName == "send_message" }) return message
+        val oldMessage = currentConversation.messageNodes
+            .firstOrNull { it.id == replyNodeId }
+            ?.messages
+            ?.firstOrNull { it.id == message.id }
+        val oldPayloadByCallId = HashMap<String, String>()
+        oldMessage?.getTools()?.forEach { tool ->
+            tool.metadata?.get(EXPERT_RUN_METADATA_KEY)?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let { oldPayloadByCallId[tool.toolCallId] = it }
+        }
+
+        var changed = false
+        val newParts = message.parts.map { part ->
+            if (part !is UIMessagePart.Tool || part.toolName != "send_message") return@map part
+            val existing = part.metadata?.get(EXPERT_RUN_METADATA_KEY)?.jsonPrimitive?.contentOrNull
+            if (!existing.isNullOrBlank()) return@map part
+            val key = "$conversationId\u0000${part.toolCallId}"
+            val freshPayload = if (part.isExecuted) {
+                expertRunRepository.getActiveRunNow(key)
+                    ?.takeIf { run -> !run.isRunning }
+                    ?.let { run -> runCatching { encodeExpertRunPayload(run) }.getOrNull() }
+            } else {
+                null
+            }
+            val payload = freshPayload ?: oldPayloadByCallId[part.toolCallId]
+            if (payload != null) {
+                changed = true
+                part.copy(
+                    metadata = JsonObject(
+                        (part.metadata ?: JsonObject(emptyMap())) + (EXPERT_RUN_METADATA_KEY to JsonPrimitive(payload)),
+                    ),
+                )
+            } else {
+                part
+            }
+        }
+        return if (changed) message.copy(parts = newParts) else message
     }
 
     // 中途落库只是多一层保险，失败了不影响这一轮继续，结束时还会再存一次
