@@ -1,6 +1,12 @@
 package me.rerere.rikkahub.data.skills
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -14,10 +20,19 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
 
 /**
  * CherryIN Skills 市场（https://skills.cherryin.ai）的只读客户端。
@@ -27,8 +42,28 @@ import java.net.URLEncoder
  * - skill.catalogCategories：分类列表
  * - skill.getById：技能详情（含 SKILL.md 原文）
  * - /api/skills/<id>/download：技能包 zip
+ *
+ * 网络策略：全局 OkHttpClient 的 readTimeout 是 10 分钟（给模型长连接用），接口挂住时界面会
+ * 长时间无响应，所以这里用 newBuilder() 派生带短超时的独立客户端；请求支持协程取消
+ * （切搜索词/离开页面立刻取消旧请求），超时/断网/5xx 自动重试一次，错误统一转成中文提示。
  */
-class SkillMarket(private val client: OkHttpClient) {
+class SkillMarket(client: OkHttpClient) {
+    /** 市场接口用：连不上 10 秒、15 秒没数据判超时、整次请求最多 20 秒 */
+    private val apiClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    /** 技能包下载用：20 秒没读到新数据才判超时，不限制总时长（20MB 慢网也能下完） */
+    private val downloadClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -151,40 +186,58 @@ class SkillMarket(private val client: OkHttpClient) {
         id: String,
         onProgress: suspend (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): ByteArray = withContext(Dispatchers.IO) {
+        val url = "$BASE/api/skills/${id}/download"
         val request = Request.Builder()
-            .url("$BASE/api/skills/${id}/download")
+            .url(url)
             .header("User-Agent", "RikkaHub")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("下载失败：HTTP ${response.code}")
-            val body = response.body ?: error("下载失败：空响应")
-            val contentLength = body.contentLength()
-            if (contentLength > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
-            val total = if (contentLength > 0) contentLength else -1L
-            val out = ByteArrayOutputStream(contentLength.coerceIn(0L, 1L shl 20).toInt())
-            val buffer = okio.Buffer()
-            var downloaded = 0L
-            var lastNotified = 0L
-            val source = body.source()
-            onProgress(0L, total)
-            while (true) {
-                val read = source.read(buffer, 16L * 1024)
-                if (read == -1L) break
-                downloaded += read
-                if (downloaded > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
-                out.write(buffer.readByteArray())
-                // 每 256KB 才回报一次进度，避免 20MB 的包触发上千次主线程状态更新
-                if (downloaded - lastNotified >= 256L * 1024 || (total > 0 && downloaded >= total)) {
-                    lastNotified = downloaded
-                    onProgress(downloaded, total)
+        try {
+            retryNetwork {
+                val call = downloadClient.newCall(request)
+                // 协程取消（离开页面/取消安装）时立刻中断下载
+                val job = currentCoroutineContext()[Job]
+                val handle = job?.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
+                try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) throw HttpStatusException(response.code)
+                        val body = response.body ?: error("下载失败：空响应")
+                        val contentLength = body.contentLength()
+                        if (contentLength > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+                        val total = if (contentLength > 0) contentLength else -1L
+                        val out = ByteArrayOutputStream(contentLength.coerceIn(0L, 1L shl 20).toInt())
+                        val buffer = okio.Buffer()
+                        var downloaded = 0L
+                        var lastNotified = 0L
+                        val source = body.source()
+                        onProgress(0L, total)
+                        while (true) {
+                            val read = source.read(buffer, 16L * 1024)
+                            if (read == -1L) break
+                            downloaded += read
+                            if (downloaded > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
+                            out.write(buffer.readByteArray())
+                            // 每 256KB 才回报一次进度，避免 20MB 的包触发上千次主线程状态更新
+                            if (downloaded - lastNotified >= 256L * 1024 || (total > 0 && downloaded >= total)) {
+                                lastNotified = downloaded
+                                onProgress(downloaded, total)
+                            }
+                        }
+                        if (downloaded != lastNotified) onProgress(downloaded, total)
+                        out.toByteArray()
+                    }
+                } finally {
+                    handle?.dispose()
                 }
             }
-            if (downloaded != lastNotified) onProgress(downloaded, total)
-            out.toByteArray()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!currentCoroutineContext().isActive) throw CancellationException("已取消")
+            throw IllegalStateException(friendlyMessage(e))
         }
     }
 
-    private fun trpc(procedure: String, inputJson: String): JsonElement {
+    private suspend fun trpc(procedure: String, inputJson: String): JsonElement {
         // 空格按 %20 编码，不依赖服务端把 + 当空格解析
         val encoded = URLEncoder.encode(inputJson, "UTF-8").replace("+", "%20")
         val url = "$BASE/api/trpc/$procedure?input=$encoded"
@@ -193,15 +246,96 @@ class SkillMarket(private val client: OkHttpClient) {
             .header("Accept", "application/json")
             .header("User-Agent", "RikkaHub")
             .build()
-        val body = client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("请求失败：HTTP ${response.code}")
-            response.body?.string() ?: error("请求失败：空响应")
+        val body = try {
+            executeForString(request)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!currentCoroutineContext().isActive) throw CancellationException("已取消")
+            throw IllegalStateException(friendlyMessage(e))
         }
-        val root = json.parseToJsonElement(body).jsonObject
+        val root = try {
+            json.parseToJsonElement(body).jsonObject
+        } catch (e: Throwable) {
+            throw IllegalStateException("响应格式不对")
+        }
         val result = root["result"]?.jsonObject ?: error("响应格式不对")
         val data = result["data"]?.jsonObject ?: error("响应格式不对")
         return data["json"] ?: error("响应格式不对")
     }
+
+    /** 发 GET 取响应文本；协程取消时立刻 cancel 掉 OkHttp 调用，不占着连接等超时 */
+    private suspend fun executeForString(request: Request): String {
+        return retryNetwork {
+            val call = apiClient.newCall(request)
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isCancelled) return
+                        cont.resumeWith(Result.failure(e))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            response.use { resp ->
+                                if (!resp.isSuccessful) {
+                                    cont.resumeWith(Result.failure(HttpStatusException(resp.code)))
+                                } else {
+                                    cont.resumeWith(Result.success(resp.body?.string().orEmpty()))
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            if (!cont.isCancelled) cont.resumeWith(Result.failure(e))
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    /** 超时/断网/5xx 自动重试一次（间隔 600ms）；取消不重试，4xx 不重试 */
+    private suspend fun <T> retryNetwork(block: suspend () -> T): T {
+        var last: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                last = e
+                if (attempt == 0 && isRetryable(e)) {
+                    delay(600)
+                    continue
+                }
+                throw e
+            }
+        }
+        throw last ?: IOException("请求失败")
+    }
+
+    private fun isRetryable(e: Throwable): Boolean = when (e) {
+        is HttpStatusException -> e.code >= 500 || e.code == 429
+        is IOException -> true
+        else -> false
+    }
+
+    private fun friendlyMessage(e: Throwable): String = when (e) {
+        is HttpStatusException -> when (e.code) {
+            401, 403 -> "服务拒绝访问（HTTP ${e.code}）"
+            404 -> "资源不存在（HTTP 404）"
+            429 -> "请求过于频繁（HTTP 429），请稍后重试"
+            in 500..599 -> "服务暂时不可用（HTTP ${e.code}），请稍后重试"
+            else -> "请求失败（HTTP ${e.code}）"
+        }
+        is SocketTimeoutException -> "请求超时，请检查网络后重试"
+        is InterruptedIOException -> "请求超时，请检查网络后重试"
+        is UnknownHostException -> "网络不可用，请检查网络连接"
+        is ConnectException -> "无法连接服务器，请检查网络"
+        else -> e.message?.takeIf { it.isNotBlank() } ?: "请求失败，请稍后重试"
+    }
+
+    private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
     companion object {
         const val BASE = "https://skills.cherryin.ai"
