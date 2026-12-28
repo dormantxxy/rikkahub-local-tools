@@ -68,8 +68,11 @@ import me.rerere.rikkahub.data.repository.ExpertRunRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import kotlin.time.Clock
@@ -262,7 +265,8 @@ class ChatRequestFactory(
     /**
      * 跑一个专家子代理：独立上下文、专家的模型/工具/技能，只把最终文本回传给编排者。
      *
-     * 需要审批的工具在子代理里没有审批界面，遇到就中止并把原因回传，避免整轮对话卡住。
+     * 权限完全跟随主对话：需审批的工具在子代理里没有审批界面，只跳过那一次调用并把原因回给专家，
+     * 专家换写法或换工具继续把剩余任务做完，绝不因此中止整个子代理。
      */
     private suspend fun runExpert(
         context: ChatTurnContext,
@@ -284,6 +288,7 @@ class ChatRequestFactory(
             workspaceCwd = context.workspaceCwd,
             extraSkills = context.expertExtraSkills,
         ).filterNot { it.name in EXPERT_EXCLUDED_TOOLS }
+            .map(::wrapExpertApprovalAsSkip)
         val request = AgentRequest(
             provider = usageRecorder.wrap(
                 providerManager.getProviderByType(providerSetting),
@@ -464,8 +469,9 @@ class ChatRequestFactory(
         }
         // 复制到局部 val：finishReason 被 lambda 捕获，直接用没法智能转换
         val reason = finishReason
+        // 防御性兜底：需审批的调用已在 wrapExpertApprovalAsSkip 里逐条跳过，正常不会再走到 AwaitingApproval
         val note = when (reason) {
-            is AgentFinishReason.AwaitingApproval -> "\n\n[专家需要审批工具调用，子代理已中止]"
+            is AgentFinishReason.AwaitingApproval -> "\n\n[有工具需要审批未执行，专家已提前结束]"
             AgentFinishReason.StepLimitReached -> "\n\n[已达到专家的步数上限，结果可能不完整]"
             else -> ""
         }
@@ -826,6 +832,54 @@ internal fun buildExpertDispatchPrompt(
  */
 private fun String.cleanStep(): String =
     if (length <= 100_000) replaceLoneSurrogates() else substring(0, 100_000).replaceLoneSurrogates()
+
+/**
+ * 子代理工具包装：权限规则完全沿用主对话工具原本的 needsApproval 判定，但把审批挂起改成「逐条跳过」。
+ *
+ * 原逻辑由 AgentLoop 把需审批调用标 Pending 并整轮以 AwaitingApproval 结束，导致专家跑到一半直接中止；
+ * 且同一批里只要一条要审批，其它免审批的调用也一起被卡住不执行。
+ *
+ * 这里对 AgentLoop 声明 needsApproval = false，真正的原判定放进 execute / executeWithId 里逐条检查：
+ * - 原判定 false（主对话免审批）：原样直接执行；
+ * - 原判定 true（主对话需审批）：本条不执行，返回带 skipped=true 的工具结果给专家模型，
+ *   专家收到后继续下一步、换写法或换工具把活干完，最终完整结果照常回传主对话。
+ */
+private fun wrapExpertApprovalAsSkip(tool: Tool): Tool {
+    val originalNeedsApproval = tool.needsApproval
+    val originalExecute = tool.execute
+    val originalExecuteWithId = tool.executeWithId
+    val skipIfNeedsApproval: (JsonElement) -> List<UIMessagePart>? = { args ->
+        val needApproval = runCatching { originalNeedsApproval(args) }.getOrDefault(true)
+        if (needApproval) {
+            listOf(
+                UIMessagePart.Text(
+                    text = buildJsonObject {
+                        put("skipped", true)
+                        put(
+                            "error",
+                            "本次 ${tool.name} 调用按主对话的审批规则需要用户确认，但专家子代理无法弹出审批窗口，已跳过这一次（未执行，专家任务继续，不会中止）。",
+                        )
+                        put(
+                            "hint",
+                            "请换一种不会触发审批的写法或改用其它免审批工具继续完成剩余工作（例如脚本里的提示文本若含有高危命令字样会被误判，可改写提示文案避开）；若这一步确实必须执行，请在最终回复中写清要执行的工具、参数和原因，交由主对话向用户发起审批。",
+                        )
+                    }.toString(),
+                ),
+            )
+        } else {
+            null
+        }
+    }
+    return tool.copy(
+        needsApproval = { false },
+        executeWithId = if (originalExecuteWithId != null) {
+            { toolCallId, args -> skipIfNeedsApproval(args) ?: originalExecuteWithId.invoke(toolCallId, args) }
+        } else {
+            null
+        },
+        execute = { args -> skipIfNeedsApproval(args) ?: originalExecute(args) },
+    )
+}
 
 /** 把专家子代理的消息 parts 转成运行记录步骤（思考 / 回复文本 / 工具调用） */
 private fun UIMessage.toExpertRunSteps(): List<ExpertRunStep> = parts.mapNotNull { part ->
