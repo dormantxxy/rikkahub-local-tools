@@ -126,7 +126,7 @@ fun SettingExpertMarketPage() {
     val installedInfos by produceState(initialValue = emptyList<ExpertSkillInfo>(), installedVersion) {
         value = withContext(Dispatchers.IO) { skillManager.listExpertSkillInfos() }
     }
-    val installedIds = remember(installedInfos) { installedInfos.mapNotNull { it.marketId }.toSet() }
+    val installedIds = remember(installedInfos) { installedInfos.mapNotNull { it.marketId }.filter { it.isNotBlank() }.toSet() }
     val installedNameByMarketId = remember(installedInfos) {
         installedInfos.mapNotNull { info -> info.marketId?.let { it to info.name } }.toMap()
     }
