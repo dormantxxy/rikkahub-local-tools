@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -141,6 +142,23 @@ jobs:
         env:
           RIKKAHUB_VERSION_BUMP: ${{ env.RIKKAHUB_BUILD_NUMBER }}
         run: ./gradlew assembleGithubRelease --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"
+
+      - name: Dump failed log (diag)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run view "$GITHUB_RUN_ID" --log-failed > /tmp/failed.log 2>&1 || true
+          {
+            echo "=== run $GITHUB_RUN_ID failed log (last 400 lines) ==="
+            tail -n 400 /tmp/failed.log | sed 's/\x1b\[[0-9;]*m//g'
+          } > diag-failed.log
+          git checkout -b diag-errors
+          git config user.name diag
+          git config user.email diag@local
+          git add diag-failed.log
+          git commit -m "diag: dump failed log for $GITHUB_RUN_ID"
+          git push origin diag-errors --force
 
       - name: Package current source
         run: |
