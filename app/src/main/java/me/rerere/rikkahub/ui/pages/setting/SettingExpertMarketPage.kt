@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +107,9 @@ fun SettingExpertMarketPage() {
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 下拉刷新状态：刷新中显示下拉指示器，刷新失败保留旧列表只提示
+    var isRefreshing by remember { mutableStateOf(false) }
+    var refreshTick by remember { mutableStateOf(0) }
     var detail by remember { mutableStateOf<SkillMarket.Detail?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
     // 详情请求序号：关上弹窗后迟到的响应作废，不会把弹窗又顶出来
@@ -127,16 +131,27 @@ fun SettingExpertMarketPage() {
         installedInfos.mapNotNull { info -> info.marketId?.let { it to info.name } }.toMap()
     }
 
+    fun refresh() {
+        if (isRefreshing) return
+        isRefreshing = true
+        refreshTick++
+    }
+
     LaunchedEffect(Unit) {
         categories = runCatching { market.categories() }.getOrDefault(emptyList())
     }
 
-    LaunchedEffect(query, category, mobileOnly, enterpriseOnly, sort) {
-        // 输入防抖，避免每敲一个字就打一次请求
-        if (query.isNotEmpty()) delay(300)
-        loading = true
+    LaunchedEffect(query, category, mobileOnly, enterpriseOnly, sort, refreshTick) {
+        val refreshing = isRefreshing
+        // 输入防抖，避免每敲一个字就打一次请求；下拉刷新不防抖
+        if (query.isNotEmpty() && !refreshing) delay(300)
+        loading = !refreshing
         error = null
         try {
+            if (refreshing) {
+                // 刷新时把分类也一起更新，失败不影响列表刷新
+                categories = runCatching { market.categories() }.getOrDefault(categories)
+            }
             val page = market.search(
                 query = query.trim(),
                 category = category,
@@ -151,10 +166,18 @@ fun SettingExpertMarketPage() {
             // 搜索词/筛选变了会取消上一次请求，这不是错误，交给新协程继续
             throw e
         } catch (e: Throwable) {
-            error = e.message ?: "加载失败"
+            if (refreshing) {
+                // 刷新失败保留已有列表，只提示，不清空
+                message = "刷新失败：${e.message ?: "未知错误"}"
+            } else {
+                error = e.message ?: "加载失败"
+            }
         } finally {
-            // 被取消时不要改 loading，新协程会接管
-            if (isActive) loading = false
+            // 被取消时不要改状态，新协程会接管
+            if (isActive) {
+                loading = false
+                if (refreshing) isRefreshing = false
+            }
         }
     }
 
@@ -425,35 +448,59 @@ fun SettingExpertMarketPage() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
-                        LazyColumn(
+                        PullToRefreshBox(
+                            isRefreshing = isRefreshing,
+                            onRefresh = { refresh() },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
-                            if (error != null) {
-                                item(key = "error") {
-                                    EmptyCard("加载失败：${error}\n检查网络后再试一次。")
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(bottom = 24.dp),
+                            ) {
+                                if (error != null) {
+                                    item(key = "error") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            EmptyCard("加载失败：${error}\n检查网络后再试一次。")
+                                            OutlinedButton(
+                                                onClick = { refresh() },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) { Text("重试") }
+                                        }
+                                    }
                                 }
-                            }
-                            items(marketItems, key = { it.id }) { item ->
-                                MarketCard(
-                                    item = item,
-                                    installed = item.id in installedIds,
-                                    busy = busyId == item.id,
-                                    progress = downloadFraction,
-                                    stage = installStage,
-                                    onClick = { openDetail(item) },
-                                )
-                            }
-                            if (nextCursor != null) {
-                                item(key = "more") {
-                                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                        if (loadingMore) {
-                                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                        } else {
-                                            OutlinedButton(onClick = { loadMore() }) { Text("加载更多") }
+                                if (loading && marketItems.isEmpty() && error == null) {
+                                    item(key = "loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 32.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+                                }
+                                items(marketItems, key = { it.id }) { item ->
+                                    MarketCard(
+                                        item = item,
+                                        installed = item.id in installedIds,
+                                        busy = busyId == item.id,
+                                        progress = downloadFraction,
+                                        stage = installStage,
+                                        onClick = { openDetail(item) },
+                                    )
+                                }
+                                if (nextCursor != null) {
+                                    item(key = "more") {
+                                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                            if (loadingMore) {
+                                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                            } else {
+                                                OutlinedButton(onClick = { loadMore() }) { Text("加载更多") }
+                                            }
                                         }
                                     }
                                 }
