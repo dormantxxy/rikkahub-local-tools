@@ -39,3 +39,20 @@ data class ExpertRun(
 ) {
     val isRunning: Boolean get() = status == "running"
 }
+
+/** 存在 [me.rerere.ai.ui.UIMessagePart.Tool.metadata] 里的专家运行详情 key；只供本地界面展示，Provider 发给模型时不读它 */
+internal const val EXPERT_RUN_METADATA_KEY = "expertRun"
+
+private val expertRunPayloadJson = kotlinx.serialization.json.Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
+/** 编码成一整段 JSON 字符串：主会话加载消息时只读字符串本身，不解析里面的步骤对象，点开详情才解码 */
+internal fun encodeExpertRunPayload(run: ExpertRun): String =
+    expertRunPayloadJson.encodeToString(ExpertRun.serializer(), run)
+
+internal fun decodeExpertRunPayload(raw: String?): ExpertRun? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { expertRunPayloadJson.decodeFromString(ExpertRun.serializer(), raw) }.getOrNull()
+}
