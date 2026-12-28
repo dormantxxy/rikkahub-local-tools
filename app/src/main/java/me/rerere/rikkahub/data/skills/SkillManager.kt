@@ -79,6 +79,45 @@ class SkillManager(
         return if (file.isFile) runCatching { file.readText() }.getOrDefault("") else ""
     }
 
+    /** 读取专家技能目录内的所有文件（不含 .market.json 元数据），相对路径统一用正斜杠；供模型编辑技能时重打包 */
+    /** 读取专家技能目录内的所有文件（不含 .market.json 元数据）。读取失败或超限时抛异常（fail-closed），绝不返回残缺 Map 导致上层覆盖丢文件 */
+    fun readExpertSkillDirectory(name: String): Map<String, ByteArray> {
+        val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name)
+            ?: throw java.io.IOException("技能目录名不合法：$name")
+        if (!dir.isDirectory) throw java.io.IOException("技能目录不存在：$name")
+        val rootCanonical = dir.canonicalFile
+        val result = LinkedHashMap<String, ByteArray>()
+        var totalBytes = 0L
+        val walk = dir.walkTopDown()
+        for (f in walk) {
+            if (!f.isFile) continue
+            val canonical = f.canonicalFile
+            val rootPath = rootCanonical.path + File.separator
+            if (!canonical.path.startsWith(rootPath)) continue // 跳过指向目录外的符号链接
+            val rel = canonical.path.substring(rootPath.length).replace(File.separatorChar, '/')
+            if (rel == MARKET_META_FILE) continue
+            if (rel.startsWith("__MACOSX/") || rel.endsWith("/.DS_Store")) continue
+            if (result.size >= 2000) throw java.io.IOException("技能目录文件数超过 2000，无法安全重打包")
+            val size = f.length()
+            if (totalBytes + size > 40L * 1024 * 1024) throw java.io.IOException("技能目录总大小超过 40MB，无法安全重打包")
+            val bytes = f.readBytes()
+            totalBytes += bytes.size
+            result[rel] = bytes
+        }
+        return result
+    }
+
+    /** 安全读取专家技能目录中的单个文件字节（防路径穿越，拒绝超过 20MB 的文件） */
+    fun readExpertSkillFileBytes(name: String, relativePath: String): ByteArray? {
+        val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name) ?: return null
+        val file = SkillPaths.resolveSkillFile(dir, relativePath) ?: return null
+        if (!file.isFile) return null
+        val rootPath = dir.canonicalFile.path + File.separator
+        if (!file.canonicalFile.path.startsWith(rootPath)) return null
+        if (file.length() > 20L * 1024 * 1024) return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
     private fun readMarketMeta(skillDir: File): ExpertSkillMarketMeta? = runCatching {
         val file = skillDir.resolve(MARKET_META_FILE)
         if (!file.exists()) return@runCatching null
