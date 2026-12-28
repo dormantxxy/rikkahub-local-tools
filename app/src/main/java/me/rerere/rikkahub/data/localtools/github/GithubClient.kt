@@ -1,19 +1,25 @@
 package me.rerere.rikkahub.data.localtools.github
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -51,12 +57,16 @@ class GithubClient(
         private val invalidTokens: MutableSet<String> =
             java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
 
-        fun isTokenInvalid(token: String): Boolean = invalidTokens.contains(token)
+        private fun tokenKey(token: String): String =
+            MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(32)
+
+        fun isTokenInvalid(token: String): Boolean = invalidTokens.contains(tokenKey(token))
         fun markTokenInvalid(token: String) {
-            if (token.isNotBlank()) invalidTokens.add(token)
+            if (token.isNotBlank()) invalidTokens.add(tokenKey(token))
         }
         fun clearTokenInvalid(token: String) {
-            invalidTokens.remove(token)
+            invalidTokens.remove(tokenKey(token))
         }
 
         /** 仅针对日志/diff 的错误关键词行提取。 */
@@ -136,50 +146,65 @@ class GithubClient(
 
         var attempt = 0
         while (true) {
-            try {
-                HTTP.newCall(request).execute().use { resp ->
-                    val raw = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-                    val parsed = runCatching { JSON.parseToJsonElement(raw) }.getOrNull()
-                    if (resp.code == 401) {
-                        markTokenInvalid(token)
-                        return GithubResponse(401, resp.headers, "Token 无效或已过期(401)，本轮已停止调用 GitHub；请更新 Token 后重开对话")
-                    }
-                    if ((resp.code == 429 || resp.code in 500..599) && canRetryRead && attempt == 0) {
-                        delay(retryDelay(resp.headers))
-                        attempt++
-                        continue
-                    }
-                    if (!resp.isSuccessful) {
-                        return GithubResponse(resp.code, resp.headers, describeError(resp.code, resp.headers, parsed, m))
-                    }
-                    return GithubResponse(resp.code, resp.headers, raw, parsed)
-                }
-            } catch (e: SocketTimeoutException) {
-                if (canRetryRead && attempt == 0) {
-                    delay(300)
-                    attempt++
-                    continue
-                }
-                val msg = if (canRetryRead) {
-                    "请求超时(GET)，可安全重试"
-                } else {
-                    "写入请求超时，结果未知：服务端可能已生效，请先核对（不要直接重试）"
-                }
-                return GithubResponse(0, EMPTY_HEADERS, msg)
-            } catch (e: java.io.IOException) {
-                if (canRetryRead && attempt == 0) {
-                    delay(300)
-                    attempt++
-                    continue
-                }
-                val msg = if (canRetryRead) {
-                    "网络错误(GET)，可安全重试: ${e.javaClass.simpleName}"
-                } else {
-                    "写入请求网络错误，结果未知：服务端可能已生效，请先核对（不要直接重试）"
-                }
-                return GithubResponse(0, EMPTY_HEADERS, msg)
+            val resp = callOnce(request, canRetryRead, token)
+            if (resp.status == 401) return resp
+            if ((resp.status == 429 || resp.status in 500..599) && canRetryRead && attempt == 0) {
+                delay(retryDelay(resp.headers))
+                attempt++
+                continue
             }
+            if (resp.status == 0 && canRetryRead && attempt == 0) {
+                delay(300)
+                attempt++
+                continue
+            }
+            return resp
         }
+    }
+
+    /** 单次请求；协程取消时立即 cancel OkHttp 调用，不占着线程等超时。 */
+    private suspend fun callOnce(
+        request: Request,
+        canRetryRead: Boolean,
+        token: String,
+    ): GithubResponse = suspendCancellableCoroutine { cont ->
+        val call = HTTP.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isCancelled) return
+                val msg = when {
+                    canRetryRead && e is SocketTimeoutException -> "请求超时(GET)，可安全重试"
+                    canRetryRead -> "网络错误(GET)，可安全重试: ${e.javaClass.simpleName}"
+                    e is SocketTimeoutException -> "写入请求超时，结果未知：服务端可能已生效，请先核对（不要直接重试）"
+                    else -> "写入请求网络错误，结果未知：服务端可能已生效，请先核对（不要直接重试）"
+                }
+                cont.resumeWith(Result.success(GithubResponse(0, EMPTY_HEADERS, msg)))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use { resp ->
+                        val raw = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        val parsed = runCatching { JSON.parseToJsonElement(raw) }.getOrNull()
+                        if (resp.code == 401) {
+                            markTokenInvalid(token)
+                            cont.resumeWith(Result.success(
+                                GithubResponse(401, resp.headers, "Token 无效或已过期(401)，本轮已停止调用 GitHub；请更新 Token 后重开对话")
+                            ))
+                        } else if (!resp.isSuccessful) {
+                            cont.resumeWith(Result.success(
+                                GithubResponse(resp.code, resp.headers, describeError(resp.code, resp.headers, parsed, request.method))
+                            ))
+                        } else {
+                            cont.resumeWith(Result.success(GithubResponse(resp.code, resp.headers, raw, parsed)))
+                        }
+                    }
+                } catch (e: Throwable) {
+                    if (!cont.isCancelled) cont.resumeWith(Result.failure(e))
+                }
+            }
+        })
     }
 
     private fun describeError(code: Int, headers: okhttp3.Headers, parsed: JsonElement?, method: String): String {
@@ -234,7 +259,11 @@ class GithubClient(
 
     /** 硬截断到 8KB，并附截断标记。 */
     fun compact(text: String, limit: Int = MAX_OUTPUT_CHARS): String {
-        return if (text.length <= limit) text else text.take(limit) + "\n[truncated=true, 显示前 $limit 字符；请用 page/offset/path 缩小范围]"
+        if (text.length <= limit) return text
+        var end = limit
+        if (end > 0 && text[end - 1].isHighSurrogate() && end < text.length && text[end].isLowSurrogate()) end--
+        return text.substring(0, end).replaceLoneSurrogates() +
+            "\n[truncated=true, 显示前 $limit 字符；请用 page/offset/path 缩小范围]"
     }
 
     /** 从构建日志/文本中提取关键错误行（≤40 条）与行号。 */
