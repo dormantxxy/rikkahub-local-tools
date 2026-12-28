@@ -1,2 +1,0 @@
-gh_push content_from_workspace smoke test
-中文 UTF-8 😀
