@@ -170,6 +170,7 @@ val appModule = module {
             draftStore = get(),
             expertRunRegistry = get(),
             removalLedger = get(),
+            expertRunRepository = get(),
         )
     }
 
