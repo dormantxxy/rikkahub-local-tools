@@ -88,7 +88,7 @@ private const val EXPERT_DISPATCH_TOOL_NAME = "send_message"
 private val EXPERT_EXCLUDED_TOOLS = setOf(EXPERT_DISPATCH_TOOL_NAME, "ask_user")
 
 /** 单个专家的最长执行时间，超时就中止，避免一个子代理把整轮对话拖死 */
-private const val EXPERT_TIMEOUT_MS = 10 * 60 * 1000L
+private const val EXPERT_TIMEOUT_MS = 30 * 60 * 1000L
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
