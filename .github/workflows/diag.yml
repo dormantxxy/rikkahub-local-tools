@@ -1,0 +1,28 @@
+name: Diag Failed Log
+on:
+  workflow_dispatch:
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dump latest failed log to diag-errors branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID=$(gh run list --branch expert-team --limit 10 --status failure --json databaseId --jq '.[0].databaseId')
+          echo "run_id=$RUN_ID"
+          gh run view "$RUN_ID" --log-failed > /tmp/failed.log 2>&1 || true
+          {
+            echo "=== run $RUN_ID failed log (last 400 lines) ==="
+            tail -n 400 /tmp/failed.log | sed 's/\x1b\[[0-9;]*m//g'
+          } > diag.txt
+          git checkout -b diag-errors
+          git config user.name diag
+          git config user.email diag@local
+          git add diag.txt
+          git commit -m "diag: dump failed log"
+          git push origin diag-errors --force
