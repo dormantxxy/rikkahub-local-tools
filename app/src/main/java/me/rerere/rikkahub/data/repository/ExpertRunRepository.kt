@@ -4,8 +4,16 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -46,8 +54,116 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
     private val _activeRuns = MutableStateFlow<Map<String, ExpertRun>>(emptyMap())
     val activeRuns: StateFlow<Map<String, ExpertRun>> = _activeRuns
 
-    /** 同步读内存实时表（运行中与结束后 3 秒内的终态都在这里），绝不查数据库 */
-    fun getActiveRunNow(id: String): ExpertRun? = _activeRuns.value[id]
+    /** 统一详情状态条目：loaded 表示已确认查过或已有数据；active 表示当前进程内仍在运行 */
+    data class ExpertRunEntry(val run: ExpertRun?, val loaded: Boolean, val active: Boolean)
+
+    private val _entries = MutableStateFlow<Map<String, ExpertRunEntry>>(emptyMap())
+    private val entryLock = Any()
+    private val entryCache = LinkedHashMap<String, ExpertRunEntry>(16, 0.75f, true)
+    private val deletedConversations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val entriesScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val inFlightLock = Any()
+    private val inFlight = HashMap<String, Deferred<ExpertRun?>>()
+
+    /** 订阅单条专家详情流（纯内存流推送；首次订阅且内存无数据时才触发一次单航班后台读库） */
+    fun observeEntry(id: String?): Flow<ExpertRunEntry> {
+        if (id == null) return kotlinx.coroutines.flow.flowOf(ExpertRunEntry(null, loaded = true, active = false))
+        return _entries.map { it[id] ?: ExpertRunEntry(null, loaded = false, active = false) }
+            .distinctUntilChanged()
+            .onStart { launchEnsureLoaded(id) }
+    }
+
+    fun peekEntry(id: String?): ExpertRunEntry =
+        id?.let { _entries.value[it] } ?: ExpertRunEntry(null, loaded = id == null, active = false)
+
+    private fun entryWeight(run: ExpertRun?): Int =
+        run?.steps?.sumOf { it.text.length + it.input.length + it.output.length } ?: 0
+
+    private fun publishEntry(id: String, entry: ExpertRunEntry) {
+        updateEntry(id) { entry }
+    }
+
+    private fun updateEntry(id: String, merge: (ExpertRunEntry?) -> ExpertRunEntry) {
+        synchronized(entryLock) {
+            val entry = merge(entryCache[id])
+            val convId = entry.run?.conversationId
+            if (convId != null && convId in deletedConversations) return
+            entryCache.remove(id)
+            entryCache[id] = entry
+            while (true) {
+                val terminals = entryCache.filterValues { !it.active }
+                val overCount = terminals.size > MAX_TERMINAL_ENTRIES
+                val overWeight = terminals.values.sumOf { entryWeight(it.run) } > MAX_TERMINAL_WEIGHT
+                if (!overCount && !overWeight) break
+                val eldest = terminals.keys.firstOrNull() ?: break
+                entryCache.remove(eldest)
+            }
+            _entries.value = HashMap(entryCache)
+        }
+    }
+
+    /** 删除会话后清理内存详情缓存，并记录墓碑防止迟到的 finish 复活条目或回写库 */
+    fun onConversationDeleted(conversationId: String) {
+        deletedConversations.add(conversationId)
+        synchronized(entryLock) {
+            entryCache.entries.removeAll { it.value.run?.conversationId == conversationId }
+            _entries.value = HashMap(entryCache)
+        }
+        _activeRuns.update { map -> map.filterValues { it.conversationId != conversationId } }
+    }
+
+    private fun launchEnsureLoaded(id: String) {
+        val existing = _entries.value[id]
+        if (existing != null && (existing.loaded || existing.run != null)) return
+        synchronized(inFlightLock) {
+            val current = _entries.value[id]
+            if (current != null && (current.loaded || current.run != null)) return
+            if (inFlight.containsKey(id)) return
+            val deferred = entriesScope.async { loadFromDbOnce(id) }
+            inFlight[id] = deferred
+            deferred.invokeOnCompletion {
+                synchronized(inFlightLock) {
+                    if (inFlight[id] === deferred) inFlight.remove(id)
+                }
+            }
+        }
+    }
+
+    private suspend fun loadFromDbOnce(id: String): ExpertRun? {
+        orphanCleanupDone.await()
+        _entries.value[id]?.let { if (it.run != null || it.loaded) return it.run }
+        val entity = withContext(Dispatchers.IO) {
+            try {
+                dao.getById(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "load expert run $id failed", e)
+                null
+            }
+        }
+        val loaded = if (entity == null) null else withContext(Dispatchers.Default) {
+            val model = entity.toModel()
+            if (model.isRunning && _activeRuns.value[id] == null) {
+                val finishTime = model.finishedAt ?: System.currentTimeMillis()
+                model.copy(
+                    finishedAt = finishTime,
+                    steps = model.steps.map { st ->
+                        if (st.finishedAt != null) st else st.copy(finishedAt = maxOf(finishTime, st.startedAt))
+                    },
+                )
+            } else model
+        }
+        val convId = loaded?.conversationId
+        val isDeleted = convId != null && convId in deletedConversations
+        var result: ExpertRun? = null
+        updateEntry(id) { current ->
+            val finalRun = if (current?.active == true || current?.run != null) current.run else (if (isDeleted) null else loaded)
+            result = finalRun
+            ExpertRunEntry(finalRun, loaded = true, active = current?.active == true)
+        }
+        return result
+    }
 
     suspend fun getRun(id: String): ExpertRun? {
         _activeRuns.value[id]?.let { return it }
@@ -58,11 +174,30 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
 
     /** 只更新内存里的实时状态（流式每个 chunk 调用，很轻，不写库） */
     fun publishActive(run: ExpertRun) {
+        if (run.conversationId in deletedConversations) return
         _activeRuns.update { it + (run.id to run) }
+        publishEntry(run.id, ExpertRunEntry(run, loaded = true, active = run.isRunning))
+    }
+
+    /** 运行中过程落库：只 UPDATE stepsJson（条件 status=running）；0 行时 insertIgnore 只建不覆盖，绝不写回终态 */
+    suspend fun persistProgress(run: ExpertRun) {
+        val entity = withContext(Dispatchers.Default) { run.toEntity() }
+        if (entity.conversationId in deletedConversations) return
+        withContext(Dispatchers.IO) {
+            try {
+                val updated = dao.updateStepsWhileRunning(entity.id, entity.stepsJson)
+                if (updated == 0) dao.insertIgnore(entity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "persistProgress expert run ${run.id} failed", e)
+            }
+        }
     }
 
     /** 只落库（调用方节流，比如每 800ms 或关键节点才写） */
     suspend fun persist(run: ExpertRun) {
+        if (run.conversationId in deletedConversations) return
         withContext(Dispatchers.IO) {
             runCatching { dao.upsert(run.toEntity()) }
                 .onFailure { Log.w(TAG, "persist expert run ${run.id} failed", it) }
@@ -81,15 +216,22 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
      * 3 秒等待放在独立作用域里调度，不阻塞调用方——被取消的协程（如移除专家）也能立刻完成落库。
      */
     suspend fun finish(run: ExpertRun) {
-        withContext(Dispatchers.IO + NonCancellable) {
-            runCatching { dao.upsert(run.toEntity()) }
-                .onFailure { Log.w(TAG, "finish expert run ${run.id} failed", it) }
+        if (run.conversationId !in deletedConversations) {
+            withContext(Dispatchers.IO + NonCancellable) {
+                runCatching { dao.upsert(run.toEntity()) }
+                    .onFailure { Log.w(TAG, "finish expert run ${run.id} failed", it) }
+            }
         }
-        // 立即发布终态（3 秒缓冲期内详情页显示终态而不是残留的运行中快照），随后移出活跃表
-        publishActive(run)
+        if (run.conversationId !in deletedConversations) {
+            publishEntry(run.id, ExpertRunEntry(run, loaded = true, active = false))
+            _activeRuns.update { it + (run.id to run) }
+        }
         cleanupScope.launch {
             delay(3000)
-            _activeRuns.update { it - run.id }
+            _activeRuns.update { current ->
+                val cur = current[run.id]
+                if (cur != null && !cur.isRunning && cur.finishedAt == run.finishedAt) current - run.id else current
+            }
         }
     }
 
@@ -122,6 +264,8 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
         private const val TAG = "ExpertRunRepository"
         private const val ERROR_ORPHAN = "应用退出导致任务中断"
         private const val STATUS_RUNNING = "running"
+        private const val MAX_TERMINAL_ENTRIES = 24
+        private const val MAX_TERMINAL_WEIGHT = 4_000_000
     }
 
     private fun ExpertRun.toEntity() = ExpertRunEntity(
