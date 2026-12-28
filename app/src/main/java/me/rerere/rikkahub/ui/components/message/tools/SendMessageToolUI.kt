@@ -37,14 +37,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Message02
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.model.EXPERT_RUN_METADATA_KEY
 import me.rerere.rikkahub.data.model.ExpertRun
 import me.rerere.rikkahub.data.model.ExpertRunStep
+import me.rerere.rikkahub.data.model.decodeExpertRunPayload
 import me.rerere.rikkahub.data.repository.ExpertRunRepository
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
 import me.rerere.rikkahub.ui.components.message.ChatMessageReasoningStep
@@ -76,36 +79,23 @@ object SendMessageToolUI : ToolUIRenderer {
 
     @Composable
     override fun title(context: ToolUIContext): String {
-        val repo: ExpertRunRepository = koinInject()
-        val key = expertRunKey(context)
-        // 专家名不会变，按运行记录查一次即可，流式过程中不随每个增量重组
-        var name by remember(key) { mutableStateOf<String?>(null) }
-        LaunchedEffect(key) {
-            if (key != null) name = repo.getRun(key)?.expertName
+        // 与其他普通工具卡片一样纯内存同步出标题，不查 expert_runs 表、不开协程：
+        // 优先 output 标签里写死的专家名，再按入参 expert_id 在内存专家列表反查（id 精确 → 名字忽略大小写）。
+        val settingsStore: SettingsStore = koinInject()
+        val experts = settingsStore.settingsFlow.value.experts
+        val expertIdArg = context.arguments.getStringContent("expert_id")?.trim()?.takeIf { it.isNotBlank() }
+        val resolved = remember(context.tool.output, expertIdArg, experts) {
+            parseExpertName(context.tool.output) ?: expertIdArg?.let { raw ->
+                experts.firstOrNull { it.id.toString() == raw }?.name
+                    ?: experts.firstOrNull { it.name.isNotBlank() && it.name.equals(raw, ignoreCase = true) }?.name
+            }
         }
         val removed = context.content.getStringContent("status") == "removed"
-        // 三级解析：运行记录 → 输出标签 → 入参 expert_id 反查专家库（与 handle 兜底逻辑一致）
-        val resolved = name
-            ?: parseExpertName(context.tool.output)
-            ?: resolveExpertNameFromArguments(context)
         val base = "派发给" + (resolved?.takeIf { it.isNotBlank() } ?: "专家")
         return when {
             removed -> "$base · 已中止"
             context.loading -> "$base…"
             else -> base
-        }
-    }
-
-    /** 入参 expert_id 反查专家库：id 精确匹配 → 名字忽略大小写匹配（与 ExpertTool.handle 兜底一致） */
-    @Composable
-    private fun resolveExpertNameFromArguments(context: ToolUIContext): String? {
-        val id = context.arguments.getStringContent("expert_id") ?: return null
-        if (id.isBlank()) return null
-        val settingsStore: me.rerere.rikkahub.data.datastore.SettingsStore = koinInject()
-        val settings = settingsStore.settingsFlow.collectAsState().value
-        return remember(id, settings) {
-            settings.experts.firstOrNull { it.id.toString() == id }?.name
-                ?: settings.experts.firstOrNull { it.name.isNotBlank() && it.name.equals(id, ignoreCase = true) }?.name
         }
     }
 
@@ -223,17 +213,34 @@ private fun ExpertRunDetail(context: ToolUIContext) {
     val live by remember(key) {
         derivedStateOf { key?.let { activeRunsState.value[it] } }
     }
-    var stored by remember(key) { mutableStateOf<ExpertRun?>(null) }
-    // 结束瞬间 active 表会移除，避免那一刻闪回「没有记录」：先留上一版，再查库覆盖
-    var lastRun by remember(key) { mutableStateOf<ExpertRun?>(null) }
-    LaunchedEffect(key, live == null) {
-        if (key != null && live == null) {
-            stored = repo.getRun(key) ?: lastRun
-            lastRun = stored
+    // 像普通工具卡片一样优先读 Tool 自己携带的详情（Tool.metadata 里的 JSON 字符串），点开直接解码，不查库
+    val metadataRaw = context.tool.metadata
+        ?.get(EXPERT_RUN_METADATA_KEY)
+        ?.let { it as? JsonPrimitive }
+        ?.contentOrNull
+    val embeddedRun = remember(metadataRaw) { decodeExpertRunPayload(metadataRaw) }
+
+    // 兼容老消息（消息自身没有 metadata 详情且已不在运行）：只在点开详情这一刻查一次旧表
+    var legacyRun by remember(key) { mutableStateOf<ExpertRun?>(null) }
+    var legacyChecked by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, live == null, embeddedRun == null) {
+        if (key != null && live == null && embeddedRun == null && !legacyChecked) {
+            legacyRun = repo.getRun(key)
+            legacyChecked = true
         }
     }
-    val run = live ?: (stored ?: lastRun)
+    val run = live ?: embeddedRun ?: legacyRun
     if (run == null) {
+        if (!legacyChecked) {
+            // 正在查老记录时只显示小转圈，绝不闪「没有保存专家运行过程」
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
+            return
+        }
         // 旧消息 / 没有运行记录 / 不在会话上下文：只显示任务说明
         Column(
             modifier = Modifier
