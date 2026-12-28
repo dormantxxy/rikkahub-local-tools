@@ -1,156 +1,185 @@
 package me.rerere.rikkahub.data.ai.tools
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Expert
 import me.rerere.rikkahub.utils.replaceLoneSurrogates
+import kotlin.uuid.Uuid
 
-/** 任何 <expert_result ...> / </expert_result> 形态的标签前缀都转义，防正文提前闭合或伪造块 */
-private val EXPERT_TAG_ESCAPE = Regex("(?i)<(?=\\s*/?\\s*expert_result)")
+private val EXPERT_TAG_ESCAPE = Regex("""(?i)<(?=\s*/?\s*expert_result)""")
 
+/** 专家子代理运行结果：text 为给主模型的正文，status 为机器可读状态（ok / timeout / step_limit / awaiting_approval / paused / error / removed） */
+data class ExpertRunOutcome(val text: String, val status: String)
 
 /**
- * 编排者把子任务派发给专家用的工具。
- *
- * [runExpert] 负责真正跑子代理并返回最终文本；专家在自己的上下文里执行，工具调用不会写进主对话，
- * 主对话只留下这一条工具结果，避免长任务把上下文撑爆。
- *
- * 标记了 [Tool.parallelizable]：同一步里多个 send_message 会被 AgentLoop 并发执行（不设并发上限），
- * 并通过 [Tool.executeWithId] 拿到 toolCallId，给专家运行记录（expert_runs）当主键。
+ * 生成严格单射且跨轮稳定的专家派发标签（零 UUID）：
+ * 重名（忽略大小写）组按全量列表顺序加 #1/#2 后缀，再与所有已占用标签查重直到不撞车（防止本名含 #1 的专家碰撞）；空名给唯一合成名。
  */
+fun dispatchLabels(allExperts: List<Expert>): Map<Uuid, String> {
+    val used = mutableSetOf<String>()
+    val result = LinkedHashMap<Uuid, String>()
+    val groups = allExperts.groupBy { it.name.trim().lowercase() }
+    for (e in allExperts) {
+        val rawName = e.name.trim()
+        val group = groups[rawName.lowercase()].orEmpty()
+        var candidate = when {
+            rawName.isEmpty() -> "未命名专家"
+            group.size > 1 -> "$rawName #${group.indexOfFirst { it.id == e.id } + 1}"
+            else -> rawName
+        }
+        var suffix = 2
+        while (candidate.lowercase() in used) {
+            candidate = if (group.size > 1 || rawName.isEmpty()) "$candidate~$suffix" else "${rawName} #$suffix"
+            suffix++
+        }
+        used += candidate.lowercase()
+        result[e.id] = candidate
+    }
+    return result
+}
+
+private fun escapeXmlAttr(s: String): String =
+    s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
 fun buildExpertDispatchTool(
     experts: List<Expert>,
     teams: List<me.rerere.rikkahub.data.model.ExpertTeam> = emptyList(),
-    /** live 校验：召唤快照之外再查一次移除台账，被移除的专家当轮内立即拒绝派发 */
-    isExpertAvailable: (kotlin.uuid.Uuid) -> Boolean = { true },
-    /** 每步注入系统提示词的「已被移除专家」提示块（live 读台账） */
+    labels: Map<Uuid, String> = dispatchLabels(experts),
+    isExpertAvailable: (Uuid) -> Boolean = { true },
     removedExpertsBlock: () -> String = { "" },
-    runExpert: suspend (toolCallId: String, expert: Expert, task: String) -> String,
+    runExpert: suspend (toolCallId: String, expert: Expert, task: String) -> ExpertRunOutcome,
 ): Tool {
-    suspend fun handle(toolCallId: String, args: JsonElement): List<UIMessagePart> {
-        val obj = runCatching { args.jsonObject }.getOrElse {
-            return listOf(UIMessagePart.Text(buildJsonObject { put("error", "参数必须是 JSON 对象") }.toString()))
-        }
-        val expertId = obj["expert_id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-        val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val expert = experts.firstOrNull { it.id.toString() == expertId }
-            // 模型偶尔会把 name 当 id 传过来，按名字兜底匹配一次
-            ?: experts.firstOrNull { it.name.isNotBlank() && it.name.equals(expertId, ignoreCase = true) }
-        // live 校验：被移除的专家当轮内立即拒绝派发（含名字兜底匹配命中者）
-        if (expert != null && !isExpertAvailable(expert.id)) {
-            return listOf(
-                UIMessagePart.Text(
-                    buildJsonObject {
-                        put("error", "专家 ${expert.name} 已被用户移除，禁止重试。请直接回答用户，或改派其他可用专家")
-                    }.toString()
-                )
-            )
-        }
-        // 未命中专家：区分「传了团名」与「完全未知」，都一次纠正、禁止重试
-        if (expert == null) {
-            val team = teams.firstOrNull { it.name.equals(expertId, true) || it.id.toString() == expertId }
-            if (team != null) {
-                val members = team.expertIds.mapNotNull { id -> experts.firstOrNull { it.id == id } }
-                return listOf(
-                    UIMessagePart.Text(
-                        buildJsonObject {
-                            put("error", "「$expertId」是专家团名称，不是 expert_id。请派发给团内具体成员，不要传团名")
-                            put("team_members", members.joinToString { "${it.id}(${it.name})" })
-                        }.toString()
-                    )
-                )
-            }
-            return listOf(
-                UIMessagePart.Text(
-                    buildJsonObject {
-                        put(
-                            "error",
-                            "未知的 expert_id：$expertId。可用专家：${experts.joinToString { "${it.id}(${it.name})" }}。" +
-                                "请改用上列 expert_id 之一，或直接回答用户；不要重复使用无效 id",
-                        )
-                    }.toString()
-                )
-            )
-        }
-        return when {
-            message.isBlank() -> listOf(
-                UIMessagePart.Text(buildJsonObject { put("error", "message 不能为空") }.toString())
-            )
+    fun labelOf(e: Expert): String = labels[e.id]?.takeIf { it.isNotBlank() } ?: e.name.trim().ifBlank { "专家" }
+    fun textJson(content: String) = listOf(UIMessagePart.Text(content))
 
+    suspend fun handle(toolCallId: String, args: JsonElement): List<UIMessagePart> {
+        val obj = args as? JsonObject
+            ?: return textJson(buildJsonObject { put("ok", false); put("error", "参数必须是 JSON 对象") }.toString())
+        val raw = ((obj["expert"] ?: obj["expert_id"]) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val message = ((obj["message"]) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val availableExperts = experts.filter { isExpertAvailable(it.id) }
+        val availableByLabel = availableExperts.associateBy { labelOf(it).lowercase() }
+        val allByLabel = experts.associateBy { labelOf(it).lowercase() }
+
+        val expert: Expert? = when {
+            raw.isEmpty() -> null
+            availableByLabel.containsKey(raw.lowercase()) -> availableByLabel[raw.lowercase()]
+            allByLabel.containsKey(raw.lowercase()) -> allByLabel[raw.lowercase()]
             else -> {
-                val raw = runExpert(toolCallId, expert, message).trim()
-                // 被移除的专家：runExpert 返回带「专家已被用户移除」前缀的中止文本，转成机器可读 JSON
-                if (raw.startsWith("专家已被用户移除")) {
-                    return listOf(
-                        UIMessagePart.Text(
-                            buildJsonObject {
-                                put("status", "removed")
-                                put("error", raw)
-                            }.toString()
-                        )
-                    )
+                val sameName = availableExperts.filter { it.name.trim().isNotBlank() && it.name.trim().equals(raw, ignoreCase = true) }
+                when {
+                    sameName.size == 1 -> sameName.first()
+                    sameName.size > 1 -> {
+                        val candidates = sameName.map { labelOf(it) }
+                        return textJson(buildJsonObject {
+                            put("ok", false)
+                            put("error", "有 ${sameName.size} 个同名专家，请改用清单中带序号的名字")
+                            putJsonArray("candidates") { candidates.forEach { add(it) } }
+                        }.toString())
+                    }
+                    else -> experts.firstOrNull { it.id.toString() == raw }
                 }
-                // 不限制结果长度，与主对话模型的正常回复一样完整返回（只清理半个 emoji 防后续解析异常）
-                val complete = raw.replaceLoneSurrogates()
-                // 正文里任何标签形态都转义，防止提前闭合标签或伪造新的 <expert_result> 块
-                val text = EXPERT_TAG_ESCAPE.replace(complete) { "&lt;" + it.value.substring(1) }
-                listOf(
-                    UIMessagePart.Text(
-                        buildString {
-                            append("<expert_result expert_id=\"")
-                            append(expert.id)
-                            append("\" name=\"")
-                            append(
-                                expert.name
-                                    .replace("&", "&amp;")
-                                    .replace("\"", "&quot;")
-                                    .replace("<", "&lt;")
-                                    .replace(">", "&gt;")
-                            )
-                            append("\">\n")
-                            append(text.ifBlank { "（专家没有返回文本结果）" })
-                            append("\n</expert_result>")
-                        }
-                    )
-                )
             }
         }
+
+        if (expert == null) {
+            val team = teams.firstOrNull { it.name.equals(raw, ignoreCase = true) || it.id.toString() == raw }
+            if (team != null) {
+                val members = team.expertIds.mapNotNull { id -> availableExperts.firstOrNull { it.id == id } }.map { labelOf(it) }
+                return textJson(buildJsonObject {
+                    put("ok", false)
+                    put("error", "「$raw」是专家团名称，不是单个专家。请改派团内一位具体成员")
+                    putJsonArray("members") { members.forEach { add(it) } }
+                }.toString())
+            }
+            val availNames = availableExperts.map { labelOf(it) }.distinct()
+            return textJson(buildJsonObject {
+                put("ok", false)
+                put(
+                    "error",
+                    if (raw.isEmpty()) "expert 参数不能为空，请填可用专家清单中的名字"
+                    else "没有名为「$raw」的专家。可用专家：${availNames.joinToString("、")}。请照抄一个名字重发，或直接回答用户",
+                )
+            }.toString())
+        }
+
+        if (!isExpertAvailable(expert.id)) {
+            return textJson(buildJsonObject {
+                put("status", "removed")
+                put("error", "专家 ${expert.name} 已被用户移除，禁止重试。请改派其他可用专家，或直接回答用户。")
+            }.toString())
+        }
+
+        if (message.isBlank()) {
+            return textJson(buildJsonObject { put("ok", false); put("error", "message 不能为空：写清目标、必要背景与文件路径、约束与预期产出") }.toString())
+        }
+
+        val outcome = runExpert(toolCallId, expert, message)
+        val cleanText = outcome.text.trim().replaceLoneSurrogates()
+        if (outcome.status == "removed" || cleanText.startsWith("专家已被用户移除")) {
+            return textJson(buildJsonObject {
+                put("status", "removed")
+                put("error", cleanText.ifBlank { "专家已被用户移除" })
+            }.toString())
+        }
+        val status = when (outcome.status) {
+            "ok", "timeout", "step_limit", "awaiting_approval", "paused", "error" -> outcome.status
+            else -> "ok"
+        }
+        val text = EXPERT_TAG_ESCAPE.replace(cleanText) { "&lt;" + it.value.substring(1) }
+        return listOf(
+            UIMessagePart.Text(
+                "<expert_result name=\"" + escapeXmlAttr(labelOf(expert)) + "\" status=\"" + status + "\">\n" +
+                    text.ifBlank { "（专家没有返回文本结果）" } + "\n</expert_result>",
+            ),
+        )
     }
 
     return Tool(
         name = "send_message",
         description = """
-            把子任务派发给指定专家，等待它在独立上下文中完成后返回结果。
-            专家看不到当前对话的历史，因此 message 要写成完整、自包含的任务说明。
-            expert_id 必须是「可用专家」列表里列出的 id（写名字也可以）。
-            互不依赖的任务可以在同一步里一次发出多个 send_message 调用并行派发。
-            派发给已被用户移除的专家会被立即中止并拒绝，不要对同一专家重复派发。
+            把子任务派发给清单里的一位专家，等待其在独立上下文中完成后返回最终结果。
+            expert：原样照抄可用专家清单里的专家名字（含可能的 # 序号后缀），不要填团名或自编名字。
+            message：完整、自包含的任务说明（目标、必要背景与文件路径、约束、期望产出），专家看不到当前对话历史。
         """.trimIndent(),
         parallelizable = true,
-        execute = { args -> handle(kotlin.uuid.Uuid.random().toString(), args) },
+        execute = { args -> handle(Uuid.random().toString(), args) },
         executeWithId = { toolCallId, args -> handle(toolCallId, args) },
-        // 每步系统提示词注入「已被移除专家」块：主对话与子代理的 prepareStep 都会拼接工具 systemPrompt
         systemPrompt = { _, _ -> removedExpertsBlock() },
         parameters = {
+            val availableLabels = experts.filter { isExpertAvailable(it.id) }.map { labelOf(it) }.distinct()
             InputSchema.Obj(
                 properties = buildJsonObject {
-                    put("expert_id", buildJsonObject {
+                    put("expert", buildJsonObject {
                         put("type", "string")
-                        put("description", "目标专家的 id")
+                        val hint = if (availableLabels.isEmpty()) {
+                            "目标专家的名字，与可用专家清单中的名字完全一致"
+                        } else {
+                            "目标专家的名字（可选：${availableLabels.take(20).joinToString("、")}）"
+                        }
+                        put("description", hint)
+                        if (availableLabels.isNotEmpty()) {
+                            putJsonArray("enum") { availableLabels.forEach { add(it) } }
+                        }
                     })
                     put("message", buildJsonObject {
                         put("type", "string")
-                        put("description", "派发给专家的完整任务说明（专家看不到当前对话）")
+                        put("description", "完整自包含的子任务说明（专家看不到当前对话历史）")
                     })
                 },
-                required = listOf("expert_id", "message"),
+                required = listOf("expert", "message"),
             )
         },
     )
