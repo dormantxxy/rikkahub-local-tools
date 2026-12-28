@@ -17,6 +17,15 @@ interface ExpertRunDAO {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: ExpertRunEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: ExpertRunEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(entities: List<ExpertRunEntity>)
+
+    @Query("UPDATE expert_runs SET stepsJson = :stepsJson WHERE id = :id AND status = 'running'")
+    suspend fun updateStepsWhileRunning(id: String, stepsJson: String): Int
+
     @Query(
         "UPDATE expert_runs SET status = 'interrupted', error = :error, finishedAt = :now " +
             "WHERE status IN ('running', 'awaiting_approval')",
