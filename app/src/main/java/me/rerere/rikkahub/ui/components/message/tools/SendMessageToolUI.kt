@@ -19,7 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -44,10 +44,8 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Message02
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.model.EXPERT_RUN_METADATA_KEY
 import me.rerere.rikkahub.data.model.ExpertRun
 import me.rerere.rikkahub.data.model.ExpertRunStep
-import me.rerere.rikkahub.data.model.decodeExpertRunPayload
 import me.rerere.rikkahub.data.repository.ExpertRunRepository
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
 import me.rerere.rikkahub.ui.components.message.ChatMessageReasoningStep
@@ -58,10 +56,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import org.koin.compose.koinInject
 import java.util.Locale
-import kotlin.time.Clock
 import kotlin.time.Instant
-
-private val EXPERT_NAME_REGEX = Regex("name=\"([^\"]*)\"")
 
 /**
  * send_message 工具卡片：标题显示派发到的专家，点开看该专家的运行详情。
@@ -79,19 +74,13 @@ object SendMessageToolUI : ToolUIRenderer {
 
     @Composable
     override fun title(context: ToolUIContext): String {
-        // 与其他普通工具卡片一样纯内存同步出标题，不查 expert_runs 表、不开协程：
-        // 优先 output 标签里写死的专家名，再按入参 expert_id 在内存专家列表反查（id 精确 → 名字忽略大小写）。
+        // 像本地工具一样用固定内置工具名：纯内存同步，不查库、不解析专家名
         val settingsStore: SettingsStore = koinInject()
-        val experts = settingsStore.settingsFlow.value.experts
-        val expertIdArg = context.arguments.getStringContent("expert_id")?.trim()?.takeIf { it.isNotBlank() }
-        val resolved = remember(context.tool.output, expertIdArg, experts) {
-            parseExpertName(context.tool.output) ?: expertIdArg?.let { raw ->
-                experts.firstOrNull { it.id.toString() == raw }?.name
-                    ?: experts.firstOrNull { it.name.isNotBlank() && it.name.equals(raw, ignoreCase = true) }?.name
-            }
-        }
+        val teams = settingsStore.settingsFlow.value.expertTeams
+        val rawArg = (context.arguments.getStringContent("expert") ?: context.arguments.getStringContent("expert_id"))?.trim()
+        val isTeam = !rawArg.isNullOrBlank() && teams.any { it.name.equals(rawArg, ignoreCase = true) || it.id.toString() == rawArg }
+        val base = if (isTeam) "派发给专家团" else "派发给专家"
         val removed = context.content.getStringContent("status") == "removed"
-        val base = "派发给" + (resolved?.takeIf { it.isNotBlank() } ?: "专家")
         return when {
             removed -> "$base · 已中止"
             context.loading -> "$base…"
@@ -128,23 +117,13 @@ private fun expertRunKey(context: ToolUIContext): String? =
 private fun taskText(context: ToolUIContext): String =
     ((context.arguments as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
 
-private fun parseExpertName(output: List<UIMessagePart>): String? {
-    val text = output.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
-    val raw = EXPERT_NAME_REGEX.find(text)?.groupValues?.getOrNull(1) ?: return null
-    return raw.replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-        .takeIf { it.isNotBlank() }
-}
-
 /** 详情页分块：连续思考/工具步骤合成一个思考块，文字单独一块，与主聊天相同 */
 private sealed interface RunBlock {
     data class Thinking(val steps: List<ThinkingStep>) : RunBlock
     data class Text(val text: String) : RunBlock
 }
 
-private fun List<ExpertRunStep>.toRunBlocks(): List<RunBlock> {
+private fun List<ExpertRunStep>.toRunBlocks(fallbackCreatedAtMs: Long): List<RunBlock> {
     val blocks = mutableListOf<RunBlock>()
     val thinking = mutableListOf<ThinkingStep>()
     fun flushThinking() {
@@ -162,7 +141,7 @@ private fun List<ExpertRunStep>.toRunBlocks(): List<RunBlock> {
                         createdAt = if (step.startedAt > 0) {
                             Instant.fromEpochMilliseconds(step.startedAt)
                         } else {
-                            Clock.System.now()
+                            Instant.fromEpochMilliseconds(fallbackCreatedAtMs)
                         },
                         finishedAt = step.finishedAt?.let { Instant.fromEpochMilliseconds(it) },
                     )
@@ -208,36 +187,26 @@ private fun ExpertRunDetail(context: ToolUIContext) {
         settingsStore.settingsFlow.map { it.displaySetting }.distinctUntilChanged().collect { value = it }
     }
     val key = expertRunKey(context)
-    // 只订阅本专家这一条，别的专家每个 chunk 更新不会让本详情重组
-    val activeRunsState = repo.activeRuns.collectAsState()
-    val live by remember(key) {
-        derivedStateOf { key?.let { activeRunsState.value[it] } }
-    }
-    // 像普通工具卡片一样优先读 Tool 自己携带的详情（Tool.metadata 里的 JSON 字符串），点开直接解码，不查库
-    val metadataRaw = context.tool.metadata
-        ?.get(EXPERT_RUN_METADATA_KEY)
-        ?.let { it as? JsonPrimitive }
-        ?.contentOrNull
-    val embeddedRun = remember(metadataRaw) { decodeExpertRunPayload(metadataRaw) }
-
-    // 兼容老消息（消息自身没有 metadata 详情且已不在运行）：只在点开详情这一刻查一次旧表
-    var legacyRun by remember(key) { mutableStateOf<ExpertRun?>(null) }
-    var legacyChecked by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key, live == null, embeddedRun == null) {
-        if (key != null && live == null && embeddedRun == null && !legacyChecked) {
-            legacyRun = repo.getRun(key)
-            legacyChecked = true
-        }
-    }
-    val run = live ?: embeddedRun ?: legacyRun
+    val entryFlow = remember(key) { repo.observeEntry(key) }
+    val entry by entryFlow.collectAsState(initial = repo.peekEntry(key))
+    var lastRun by remember(key) { mutableStateOf<ExpertRun?>(null) }
+    SideEffect { if (entry.run != null) lastRun = entry.run }
+    val run = entry.run ?: lastRun
     if (run == null) {
-        if (!legacyChecked) {
-            // 正在查老记录时只显示小转圈，绝不闪「没有保存专家运行过程」
+        if (!entry.loaded) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(32.dp),
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                Text(
+                    text = taskText(context).ifBlank { "加载专家运行过程…" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             return
         }
@@ -264,11 +233,12 @@ private fun ExpertRunDetail(context: ToolUIContext) {
         }
         return
     }
+    val live = if (entry.active) entry.run else null
     // live 不在活跃表里却还是 running，说明上次进程被杀/写库失败：按已中断展示，不要永远转圈
     val interrupted = run.isRunning && live == null
     val loading = run.isRunning && live != null
     val style = displaySetting.chainOfThoughtStyle
-    val blocks = remember(run.steps) { run.steps.toRunBlocks() }
+    val blocks = remember(run.steps, run.createdAt) { run.steps.toRunBlocks(run.createdAt) }
     // 运行中每秒刷新当前时刻，让耗时数字实时走
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(loading) {
