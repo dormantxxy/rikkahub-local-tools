@@ -88,6 +88,14 @@ internal object StudioCommon {
     fun ok(body: JsonObjectBuilder.() -> Unit = {}): List<UIMessagePart> =
         text(buildJsonObject { put("ok", true); body() }.toString())
 
+    private val UUID_IN_TEXT = Regex(
+        """\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b""",
+    )
+
+    /** 报错兜底脱敏：任何动态拼接漏网的 UUID 都不发给模型 */
+    private fun scrubUuid(text: String): String =
+        UUID_IN_TEXT.replace(text, "指定项")
+
     fun fail(
         code: String,
         message: String,
@@ -96,8 +104,8 @@ internal object StudioCommon {
     ): List<UIMessagePart> = text(buildJsonObject {
         put("ok", false)
         put("code", code)
-        put("error", message)
-        if (next != null) put("next", next)
+        put("error", scrubUuid(message))
+        if (next != null) put("next", scrubUuid(next))
         extra()
     }.toString())
 
@@ -224,46 +232,69 @@ internal object StudioCommon {
         return result.toList() to null
     }
 
-    fun parseChatModelId(settings: Settings, raw: String?): Pair<Uuid?, String?> {
+    /** 按模型显示名或接口 modelId 解析聊天模型（模型侧不接触模型 UUID） */
+    fun parseChatModel(settings: Settings, raw: String?): Pair<Uuid?, String?> {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null to null
-        val uuid = runCatching { Uuid.parse(trimmed) }.getOrNull()
-            ?: return null to "chat_model_id 不是合法的 UUID: $trimmed"
-        val exists = settings.providers.any { provider -> provider.models.any { it.id == uuid && it.type == ModelType.CHAT } }
-        if (!exists) return null to "chat_model_id 不在可用模型列表中: $trimmed（可用 list_expert_studio 的 kind=options 查看可选模型）"
-        return uuid to null
+        val chatModels = settings.providers.flatMap { p -> p.models.filter { it.type == ModelType.CHAT } }
+        // 兼容内部旧调用传入 UUID 的情况，但绝不把 UUID 回显进错误文案
+        val asUuid = runCatching { Uuid.parse(trimmed) }.getOrNull()
+        if (asUuid != null) {
+            val m = chatModels.firstOrNull { it.id == asUuid }
+                ?: return null to "指定的模型已不在当前配置中，请用模型名称指定（可用 list_expert_studio 的 kind=options 查看可选模型名称）"
+            return m.id to null
+        }
+        val matches = chatModels.filter {
+            it.displayName.equals(trimmed, ignoreCase = true) || it.modelId.equals(trimmed, ignoreCase = true)
+        }
+        if (matches.isEmpty()) {
+            return null to "找不到名为「$trimmed」的聊天模型（可用 list_expert_studio 的 kind=options 查看可选模型的 chat_model 名称）"
+        }
+        if (matches.distinctBy { it.id }.size > 1) {
+            val opts = matches.distinctBy { it.id }.take(8).joinToString("、") { m ->
+                val providerName = settings.providers.firstOrNull { pr -> pr.models.any { it.id == m.id } }?.name.orEmpty()
+                if (providerName.isBlank()) m.displayName.ifBlank { m.modelId } else "$providerName 下的 ${m.displayName.ifBlank { m.modelId }}"
+            }
+            return null to "名称「$trimmed」匹配到多个不同模型（$opts），请换一个更明确的模型名称（可用 list_expert_studio 的 kind=options 查看）"
+        }
+        return matches.first().id to null
     }
 
-    fun findExpert(settings: Settings, expertIdRaw: String?, nameRaw: String?): Pair<Expert?, List<UIMessagePart>?> {
-        val idTrim = expertIdRaw?.trim().orEmpty()
+    fun modelDisplayName(settings: Settings, modelId: Uuid?): String {
+        if (modelId == null) return ""
+        val m = settings.providers.firstNotNullOfOrNull { pr -> pr.models.firstOrNull { it.id == modelId } } ?: return ""
+        return m.displayName.ifBlank { m.modelId }
+    }
+
+    fun findExpert(settings: Settings, nameRaw: String?): Pair<Expert?, List<UIMessagePart>?> {
         val nameTrim = nameRaw?.trim().orEmpty()
-        if (idTrim.isEmpty() && nameTrim.isEmpty()) {
-            return null to fail("TARGET_REQUIRED", "需要传 expert_id 或 name 指定目标专家", "不确定 id 时可先调用 list_expert_studio")
+        if (nameTrim.isEmpty()) {
+            return null to fail("TARGET_REQUIRED", "需要传 name（专家名称）指定目标专家", "不确定专家名时可先调用 list_expert_studio 查看")
         }
-        if (idTrim.isNotEmpty()) {
-            val uuid = runCatching { Uuid.parse(idTrim) }.getOrNull()
-                ?: return null to fail("INVALID_ID", "expert_id 不是合法 UUID: $idTrim")
-            val expert = settings.experts.firstOrNull { it.id == uuid }
-                ?: return null to fail("EXPERT_NOT_FOUND", "找不到专家 id: $idTrim", "可先调用 list_expert_studio 查看现有专家")
-            if (nameTrim.isNotEmpty() && !expert.name.trim().equals(nameTrim, ignoreCase = true)) {
-                return null to fail("TARGET_MISMATCH", "expert_id 对应的是「${expert.name}」，与传入的 name「$nameTrim」不一致")
-            }
-            return expert to null
+        // 兼容内部旧消息里传 UUID 的情况，但报错不回显 UUID
+        val asUuid = runCatching { Uuid.parse(nameTrim) }.getOrNull()
+        if (asUuid != null) {
+            val expert = settings.experts.firstOrNull { it.id == asUuid }
+            return expert to (if (expert != null) null else fail("EXPERT_NOT_FOUND", "指定专家已不在列表中", "请改用专家名称并调用 list_expert_studio 查看现有专家"))
         }
         val matches = settings.experts.filter { it.name.trim().equals(nameTrim, ignoreCase = true) }
         return when {
             matches.isEmpty() -> null to fail(
                 "EXPERT_NOT_FOUND",
                 "找不到名为「$nameTrim」的专家",
-                "确认专家名称，或调用 list_expert_studio 查看",
+                "确认专家名称，或调用 list_expert_studio 查看现有专家名称",
             ) {
                 val candidates = settings.experts.map { it.name }.take(12)
                 putJsonArray("existing_names_sample") { candidates.forEach { n -> add(n) } }
             }
-            matches.size > 1 -> null to fail("AMBIGUOUS_NAME", "有 ${matches.size} 个同名专家「$nameTrim」，请传 expert_id 精确指定", "从 candidates 里选一个 expert_id") {
+            matches.size > 1 -> null to fail(
+                "AMBIGUOUS_NAME",
+                "有 ${matches.size} 个同名专家「$nameTrim」，按名字无法唯一确定要改哪一个",
+                "为避免改错专家，请先在设置里给同名专家改成不同名字后再操作（或新建一个不重复的名字）",
+            ) {
                 putJsonArray("candidates") {
                     matches.take(10).forEach { m ->
-                        add(buildJsonObject { put("expert_id", m.id.toString()); put("name", m.name) })
+                        add(buildJsonObject { put("name", m.name); put("description", m.description.take(60)) })
                     }
                 }
             }
@@ -271,26 +302,20 @@ internal object StudioCommon {
         }
     }
 
-    fun findTeam(settings: Settings, teamIdRaw: String?, nameRaw: String?): Pair<ExpertTeam?, List<UIMessagePart>?> {
-        val idTrim = teamIdRaw?.trim().orEmpty()
+    fun findTeam(settings: Settings, nameRaw: String?): Pair<ExpertTeam?, List<UIMessagePart>?> {
         val nameTrim = nameRaw?.trim().orEmpty()
-        if (idTrim.isEmpty() && nameTrim.isEmpty()) {
-            return null to fail("TARGET_REQUIRED", "需要传 team_id 或 name 指定目标团")
+        if (nameTrim.isEmpty()) {
+            return null to fail("TARGET_REQUIRED", "需要传 name（专家团名称）指定目标专家团")
         }
-        if (idTrim.isNotEmpty()) {
-            val uuid = runCatching { Uuid.parse(idTrim) }.getOrNull()
-                ?: return null to fail("INVALID_ID", "team_id 不是合法 UUID: $idTrim")
-            val team = settings.expertTeams.firstOrNull { it.id == uuid }
-                ?: return null to fail("TEAM_NOT_FOUND", "找不到团 id: $idTrim", "可先调用 list_expert_studio 查看现有专家团")
-            if (nameTrim.isNotEmpty() && !team.name.trim().equals(nameTrim, ignoreCase = true)) {
-                return null to fail("TARGET_MISMATCH", "team_id 对应的是团「${team.name}」，与传入的 name「$nameTrim」不一致")
-            }
-            return team to null
+        val asUuid = runCatching { Uuid.parse(nameTrim) }.getOrNull()
+        if (asUuid != null) {
+            val team = settings.expertTeams.firstOrNull { it.id == asUuid }
+            return team to (if (team != null) null else fail("TEAM_NOT_FOUND", "指定专家团已不在列表中", "请改用团名称并调用 list_expert_studio 查看"))
         }
         val matches = settings.expertTeams.filter { it.name.trim().equals(nameTrim, ignoreCase = true) }
         return when {
-            matches.isEmpty() -> null to fail("TEAM_NOT_FOUND", "找不到名为「$nameTrim」的专家团")
-            matches.size > 1 -> null to fail("AMBIGUOUS_NAME", "有多个同名团「$nameTrim」，请传 team_id 指定")
+            matches.isEmpty() -> null to fail("TEAM_NOT_FOUND", "找不到名为「$nameTrim」的专家团", "确认团名称，或调用 list_expert_studio 查看现有专家团")
+            matches.size > 1 -> null to fail("AMBIGUOUS_NAME", "有多个同名团「$nameTrim」，请先在设置里重命名其中一个后再操作")
             else -> matches.first() to null
         }
     }
@@ -305,16 +330,9 @@ internal object StudioCommon {
     fun resolveAssignTargets(settings: Settings, targets: List<String>): Pair<List<Uuid>?, List<UIMessagePart>?> {
         val uuids = LinkedHashSet<Uuid>()
         for (t in targets.map { it.trim() }.filter { it.isNotEmpty() }) {
-            val uuid = runCatching { Uuid.parse(t) }.getOrNull()
-            if (uuid != null) {
-                val e = settings.experts.firstOrNull { it.id == uuid }
-                    ?: return null to fail("ASSIGN_TARGET_NOT_FOUND", "assign_to 中的专家 id 不存在: $t")
-                uuids.add(e.id)
-            } else {
-                val (expert, error) = findExpert(settings, null, t)
-                if (expert == null) return null to (error ?: fail("ASSIGN_TARGET_INVALID", "assign_to 目标无效: $t"))
-                uuids.add(expert.id)
-            }
+            val (expert, error) = findExpert(settings, t)
+            if (expert == null) return null to (error ?: fail("ASSIGN_TARGET_INVALID", "assign_to 指定的专家名称无效"))
+            uuids.add(expert.id)
         }
         return uuids.toList() to null
     }
@@ -337,9 +355,8 @@ internal object StudioCommon {
         settings.providers.flatMap { provider ->
             provider.models.filter { it.type == ModelType.CHAT }.map { m ->
                 buildJsonObject {
-                    put("chat_model_id", m.id.toString())
-                    put("model", m.displayName.ifBlank { m.modelId })
-                    put("model_id", m.modelId)
+                    put("chat_model", m.displayName.ifBlank { m.modelId })
+                    put("model_name", m.modelId)
                     put("provider", provider.name)
                 }
             }
@@ -356,13 +373,12 @@ internal object StudioCommon {
         json.encodeToJsonElement(ReasoningLevel.serializer(), level).jsonPrimitive.content
     }.getOrDefault("auto")
 
-    fun expertSummary(e: Expert) = buildJsonObject {
-        put("expert_id", e.id.toString())
+    fun expertSummary(settings: Settings, e: Expert) = buildJsonObject {
         put("name", e.name)
         put("description", e.description.take(80))
         put("icon", e.icon)
         put("reasoning_level", reasoningId(e.reasoningLevel))
-        put("chat_model_id", e.chatModelId?.toString() ?: "")
+        put("chat_model", modelDisplayName(settings, e.chatModelId))
         put("local_tools_inherit", e.localTools == null)
         putJsonArray("local_tools") { e.localTools?.forEach { t -> add(localToolOptionId(t)) } }
         putJsonArray("enabled_skills") { e.enabledSkills.orEmpty().forEach { add(it) } }
