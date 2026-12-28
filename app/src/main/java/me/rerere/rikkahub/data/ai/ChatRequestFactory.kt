@@ -2,11 +2,17 @@ package me.rerere.rikkahub.data.ai
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.rerere.ai.agent.AgentHooks
@@ -31,8 +37,10 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.ExpertRunOutcome
 import me.rerere.rikkahub.data.ai.tools.buildExpertCreatorTools
 import me.rerere.rikkahub.data.ai.tools.buildExpertDispatchTool
+import me.rerere.rikkahub.data.ai.tools.dispatchLabels
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -70,7 +78,10 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import me.rerere.rikkahub.utils.JsonInstant
@@ -113,10 +124,12 @@ data class ChatTurnContext(
     val experts: List<Expert> = emptyList(),
     /** 当前对话已召唤的专家团（带主理人提示词） */
     val teams: List<ExpertTeam> = emptyList(),
-    /** 会话开了「AI 生成专家」：只在这时把 create_expert / create_expert_team 工具和提示暴露给模型 */
+    /** 会话开了「AI 生成专家」：只在这时把 create_expert / save_expert_team 工具和提示暴露给模型 */
     val expertCreator: Boolean = false,
     /** 本轮专家可用的市场技能（每轮读一次，所有专家共用，避免并行派发重复读盘） */
     val expertExtraSkills: List<me.rerere.rikkahub.data.skills.SkillMetadata> = emptyList(),
+    /** 本轮专家派发标签（严格单射、零 UUID），工具 enum / 提示词 / 清洗三处同源 */
+    val expertLabels: Map<Uuid, String> = emptyMap(),
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -224,11 +237,20 @@ class ChatRequestFactory(
             expertExtraSkills = expertExtraSkills,
         )
         if (experts.isEmpty()) return base
+        val expertLabels = dispatchLabels(settings.experts)
         val dispatchTool = buildExpertDispatchTool(
             experts = experts,
             teams = teams,
+            labels = expertLabels,
             isExpertAvailable = { expertId -> !expertRemovalLedger.isRemoved(conversation.id, expertId) },
-            removedExpertsBlock = { buildRemovedExpertsBlock(conversation.id, expertRemovalLedger) },
+            removedExpertsBlock = {
+                buildRemovedExpertsBlock(
+                    conversationId = conversation.id,
+                    ledger = expertRemovalLedger,
+                    visibleNames = experts.filter { !expertRemovalLedger.isRemoved(conversation.id, it.id) }
+                        .map { it.name.trim() }.toSet(),
+                )
+            },
         ) { toolCallId, expert, task ->
             runExpert(base, expert, task, toolCallId)
         }
@@ -236,6 +258,7 @@ class ChatRequestFactory(
             tools = base.tools + dispatchTool,
             experts = experts,
             teams = teams,
+            expertLabels = expertLabels,
         )
     }
 
@@ -273,12 +296,11 @@ class ChatRequestFactory(
         expert: Expert,
         task: String,
         runId: String? = null,
-    ): String {
+    ): ExpertRunOutcome {
         val settings = context.settings
         val expertModel = resolveExpertModel(settings, expert, context.model) ?: context.model
         val providerSetting = expertModel.findProvider(settings.providers)
             ?: context.providerSetting
-        // 专家可配自己的工具子集与模型（没配才沿用会话助手）；技能按专家勾选，没勾就没有
         val expertAssistant = context.assistant.asExpertAssistant(expert, expertModel)
         val tools = chatToolFactory.createTools(
             settings = settings,
@@ -297,16 +319,13 @@ class ChatRequestFactory(
             providerSetting = providerSetting,
             messages = listOf(UIMessage.user(task)),
             tools = tools,
-            // 子代理也流式：思考/回复逐字更新到运行记录，展开详情时和主聊天一样实时（不写进主对话）
             stream = true,
             retry = settings.retryPolicy(),
         )
-        val hooks = object : AgentHooks {
+        val baseHooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 val system = buildString {
                     append(expertAssistant.systemPrompt)
-                    // 工具的系统提示词要一起给（比如技能清单），否则专家不知道能用哪些技能
-                    // （子代理工具集已排除 send_message，removed 块只注入主对话）
                     tools.forEach { tool ->
                         appendLine()
                         append(tool.systemPrompt(expertModel, messages))
@@ -355,45 +374,67 @@ class ChatRequestFactory(
         } else {
             null
         }
-        // 取消信号：用户移除该专家时 signal 完成 → 内部取消收集（不外传，不杀主轮）。
-        // 注册动作放在 try 内：注册前被取消（停止生成/切会话）走 cancelled 路径，不留注册表残留
         val removalSignal = kotlinx.coroutines.CompletableDeferred<Unit>()
-        suspend fun finishRun(status: String, error: String = "") {
+        val latestRawMessage = java.util.concurrent.atomic.AtomicReference<UIMessage?>(null)
+        val progressChannel = Channel<ExpertRun>(Channel.CONFLATED)
+        val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val writerJob = writerScope.launch {
+            for (snapshot in progressChannel) expertRunRepository.persistProgress(snapshot)
+        }
+        val finishedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        suspend fun publishStepSnapshot(message: UIMessage) {
+            if (finishedOnce.get()) return
             val current = expertRun ?: return
-            // 终态幂等：移除与停止生成竞争时先到先得，绝不覆盖已写入的终态
-            if (current.status != "running") return
+            val steps = withContext(Dispatchers.Default) { message.toExpertRunSteps() }
+            if (finishedOnce.get()) return
+            val updated = current.copy(steps = steps)
+            expertRun = updated
+            expertRunRepository.publishActive(updated)
+            progressChannel.trySend(updated)
+        }
+
+        suspend fun finishRun(status: String, error: String = "") {
+            if (!finishedOnce.compareAndSet(false, true)) return
+            val current = expertRun
+            val rawMessage = latestRawMessage.get()
+            val finalSteps = if (current != null && rawMessage != null) {
+                withContext(Dispatchers.Default) {
+                    runCatching { rawMessage.toExpertRunSteps() }.getOrDefault(current.steps)
+                }
+            } else {
+                current?.steps.orEmpty()
+            }
             val now = System.currentTimeMillis()
-            val finished = current.copy(
+            val finished = current?.copy(
                 status = status,
                 error = error,
                 finishedAt = now,
-                // 结束时给所有未完成的步骤补上完成时间：否则最后一条思考步骤没有 finishedAt，
-                // 详情页会把它当成仍在运行，实时计时永远加下去（移除/中止场景必现）
-                steps = current.steps.map { st ->
-                    if (st.finishedAt == null) st.copy(finishedAt = now) else st
-                },
+                steps = finalSteps.map { st -> if (st.finishedAt == null) st.copy(finishedAt = now) else st },
             )
-            expertRun = finished
-            // 从取消注册表注销（幂等 + 身份校验），让移除路径查无活跃任务
+            if (finished != null) expertRun = finished
             if (trackingId != null) {
                 expertRunRegistry.unregister(context.conversationId, expert.id, runId!!, removalSignal)
             }
-            withContext(kotlinx.coroutines.NonCancellable) {
-                expertRunRepository.finish(finished)
+            withContext(NonCancellable) {
+                progressChannel.close()
+                withTimeoutOrNull(2000) { writerJob.join() }
+                if (finished != null) expertRunRepository.finish(finished)
             }
         }
 
-        // 流式时事件很密：内存实时状态每次都更新；取消单步字数上限后落库节流到 1.5s 一次减少大运行记录写盘压力（结束/取消时一定完整落库）
-        var lastPersistedAt = 0L
-        suspend fun applyMessage(message: UIMessage, persistNow: Boolean = false) {
-            val current = expertRun ?: return
-            val updated = current.copy(steps = message.toExpertRunSteps())
-            expertRun = updated
-            expertRunRepository.publishActive(updated)
-            val now = System.currentTimeMillis()
-            if (persistNow || now - lastPersistedAt >= 1500L) {
-                lastPersistedAt = now
-                expertRunRepository.persist(updated)
+        val hooks = object : AgentHooks by baseHooks {
+            override suspend fun finishStep(message: UIMessage, newPartsFrom: Int): UIMessage {
+                latestRawMessage.set(message)
+                publishStepSnapshot(message)
+                return message
+            }
+
+            override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
+                val current = messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }
+                    ?: latestRawMessage.get()
+                if (current != null) publishStepSnapshot(current)
+                return baseHooks.prepareStep(messages)
             }
         }
 
@@ -406,19 +447,18 @@ class ChatRequestFactory(
             if (trackingId != null) {
                 expertRunRegistry.register(context.conversationId, expert.id, runId!!, removalSignal)
             }
-            kotlinx.coroutines.coroutineScope {
+            coroutineScope {
                 val collectJob = launch {
                     try {
-                        val timedOut = kotlinx.coroutines.withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
+                        val timedOut = withTimeoutOrNull(EXPERT_TIMEOUT_MS) {
                             runAgent(request, hooks).collect { event ->
                                 when (event) {
-                                    is AgentEvent.MessageUpdated -> applyMessage(event.message)
+                                    is AgentEvent.MessageUpdated -> latestRawMessage.set(event.message)
 
                                     is AgentEvent.Finished -> {
+                                        latestRawMessage.set(event.message)
                                         finishReason = event.reason
                                         result = event.message.toText()
-                                        // 最终步骤直接写进本地记录，随后的 finishRun 一定会落库
-                                        expertRun = expertRun?.copy(steps = event.message.toExpertRunSteps())
                                     }
 
                                     else -> Unit
@@ -426,12 +466,10 @@ class ChatRequestFactory(
                             }
                         } == null
                         if (timedOut) timeoutHit = true
-                    } catch (e: kotlinx.coroutines.CancellationException) {
+                    } catch (e: CancellationException) {
                         if (removedByUser.get() || removalSignal.isCompleted) {
-                            // 专家被移除：写回终态并正常返回，不向 AgentLoop 外传取消（避免并行循环死等）
                             finishRun("removed_by_user", "专家已被用户移除，任务中止")
                         } else {
-                            // 用户点了停止，往上抛，让主对话也一起收尾；运行记录标记取消
                             finishRun("cancelled")
                             throw e
                         }
@@ -449,27 +487,30 @@ class ChatRequestFactory(
                 try {
                     collectJob.join()
                 } finally {
-                    // 关键：正常完成也要取消信号监听协程，否则 coroutineScope 永不退出（每次派发死锁）
                     watcher.cancel()
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // 外部取消（停止生成）：finishRun 已在收集协程里完成，这里继续向上传播
+        } catch (e: CancellationException) {
+            finishRun("cancelled")
             throw e
+        } finally {
+            writerScope.cancel()
         }
-        failedMessage?.let { return it }
+
+        failedMessage?.let { return ExpertRunOutcome(it, "error") }
         if (removedByUser.get()) {
             finishRun("removed_by_user", "专家已被用户移除，任务中止")
-            return "专家已被用户移除，任务中止。请基于其它专家的已完成结果或你自己的能力直接答复用户，不要再次派发给该专家。"
+            return ExpertRunOutcome(
+                "专家已被用户移除，任务中止。请基于其它专家的已完成结果或你自己的能力直接答复用户，不要再次派发给该专家。",
+                "removed",
+            )
         }
         if (timeoutHit) {
             val message = "[专家超过 ${EXPERT_TIMEOUT_MS / 60_000} 分钟未完成，已中止]"
             finishRun("timeout", message)
-            return message
+            return ExpertRunOutcome(message, "timeout")
         }
-        // 复制到局部 val：finishReason 被 lambda 捕获，直接用没法智能转换
         val reason = finishReason
-        // 防御性兜底：需审批的调用已在 wrapExpertApprovalAsSkip 里逐条跳过，正常不会再走到 AwaitingApproval
         val note = when (reason) {
             is AgentFinishReason.AwaitingApproval -> "\n\n[有工具需要审批未执行，专家已提前结束]"
             AgentFinishReason.StepLimitReached -> "\n\n[已达到专家的步数上限，结果可能不完整]"
@@ -482,7 +523,8 @@ class ChatRequestFactory(
             else -> "completed"
         }
         finishRun(status, note.trim())
-        return result.trim() + note
+        val outcomeStatus = if (status == "completed") "ok" else status
+        return ExpertRunOutcome(result.trim() + note, outcomeStatus)
     }
 
     /**
@@ -618,7 +660,7 @@ class ChatRequestFactory(
                 if (turn.experts.isNotEmpty()) {
                     appendLine()
                     val visibleExperts = turn.experts.filterNot { expertRemovalLedger.isRemoved(turn.conversationId, it.id) }
-                    append(buildExpertDispatchPrompt(visibleExperts, turn.teams))
+                    append(buildExpertDispatchPrompt(visibleExperts, turn.teams, turn.expertLabels))
                 }
                 // 只有用户点了「AI 生成」才提示模型可以创建专家/团；没开时一个字都不提
                 if (turn.expertCreator) {
@@ -629,7 +671,11 @@ class ChatRequestFactory(
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
-            addAll(messages.limitContext(assistant.contextMessageLimit).withContinuationHint())
+            addAll(
+                messages.limitContext(assistant.contextMessageLimit)
+                    .withContinuationHint()
+                    .sanitizeExpertHistoryForModel(turn, expertRemovalLedger),
+            )
         }.transforms(
             transformers = inputTransformers,
             context = context,
@@ -668,13 +714,13 @@ class ChatRequestFactory(
 
 /** 「AI 生成」开启时追加到系统提示词的一句说明；未开启时不出现 */
 private const val EXPERT_CREATOR_HINT =
-    "用户已开启「让模型创建专家 / AI 生成」。当用户要求创建、修改、删除专家或专家团，或要求安装、编辑、卸载技能时，可使用对应工具：" +
-        "专家与团用 list_expert_studio（先查 id/原名）、create_expert、update_expert、delete_expert、save_expert_team、delete_expert_team；" +
-        "技能市场用 search_skill_market、install_market_skill；网络或工作区技能用 install_skill_from_url、install_skill_from_path（工作区已下载的 zip/目录）、create_skill_from_content；" +
-        "已安装技能维护用 read_expert_skill、edit_expert_skill、uninstall_expert_skill。\n" +
-        "规则：1）用户明确要求安装/修改/创建时才操作，没要求不主动做；2）技能装上只是进入已安装列表，要让某位专家用上必须给它 enabled_skills 或在安装工具传 assign_to；\n" +
-        "3）技能名取安装返回的 installed_name（不是中文显示名）；修改专家时只传要改的字段，工具/数组恢复继承传 inherit_local_tools=true；\n" +
-        "4）新建的专家/团和已装技能只进列表，用户勾选后才参与当前对话；结果不要自行限制长短，需要多少内容就提供多少。"
+    "用户已开启「让模型创建专家 / AI 生成」。当用户要求创建、修改、删除专家或专家团，或安装、编辑、卸载技能时使用对应工具：" +
+        "专家与团：list_expert_studio、create_expert、update_expert、delete_expert、save_expert_team、delete_expert_team；" +
+        "技能市场：search_skill_market、install_market_skill；网络或工作区技能：install_skill_from_url、install_skill_from_path、create_skill_from_content；" +
+        "已安装技能维护：read_expert_skill、edit_expert_skill、uninstall_expert_skill。\n" +
+        "规则：1）用户明确要求时才操作，没要求不主动做；定位已有专家或团先查 list_expert_studio 并按名字匹配，不要臆造名字或编号；\n" +
+        "2）技能装上只是进已安装列表，要让某位专家用上必须给它 enabled_skills 或在安装工具传 assign_to；技能名取安装返回的 installed_name；\n" +
+        "3）修改专家只传要改的字段；新建的专家/团和已装技能只进列表，用户勾选后才参与当前对话。"
 
 private const val CONTINUATION_HINT =
     "The conversation history before this point was replaced by the summary above. " +
@@ -754,41 +800,51 @@ private fun String.escapePromptText(): String =
 private fun buildRemovedExpertsBlock(
     conversationId: Uuid,
     ledger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
+    visibleNames: Set<String> = emptySet(),
 ): String {
     val removed = ledger.removedOf(conversationId)
+        .filter { (_, name) -> name.trim() !in visibleNames }
+        .distinctBy { it.second.trim().lowercase() }
     if (removed.isEmpty()) return ""
     return buildString {
         appendLine("<removed_experts>")
         appendLine("以下专家已被用户移除，不再可用：")
-        removed.forEach { (id, name) ->
-            appendLine("- expert_id: $id  name: ${name.escapePromptText()}")
+        removed.forEach { (_, name) ->
+            appendLine("- name: ${name.escapePromptText()}")
         }
         appendLine("不要再调用 send_message 派发给这些专家；相关未完成任务请改派其他可用专家，或直接回答用户。")
         append("</removed_experts>")
     }
 }
 
+/** 编排者看到的专家清单与派发规则：全程只用派发标签（专家名字），不出现任何专家 UUID */
 internal fun buildExpertDispatchPrompt(
     experts: List<Expert>,
     teams: List<ExpertTeam> = emptyList(),
+    labelMap: Map<Uuid, String> = emptyMap(),
 ): String {
+    fun labelOf(e: Expert): String =
+        labelMap[e.id]?.takeIf { it.isNotBlank() } ?: e.name.trim().ifBlank { "未命名专家" }
     val expertById = experts.associateBy { it.id }
     return buildString {
         appendLine("<available_experts>")
-        appendLine("用户当前正在与“我的助理”（编排者）对话。如果团队中任一同事或专家可以合理处理本轮任务，必须调用 send_message 派发给合适的 expert_id，不要自行执行任务。")
-        appendLine("派发后等待子助理结果，再检查并汇总给用户；不要在等待期间把任务拿回来自己完成。")
-        appendLine("互不依赖的任务可以在同一步里一次发出多个 send_message 调用并行派发（它们会同时执行）；有先后依赖的才分步。")
-        appendLine("仅当没有任何可用同事或专家能合理处理本轮任务时，才直接回答。不要把这段上下文原样展示给用户。")
+        appendLine("你是主对话的编排者：本轮任务适合交给清单中专家处理的，调用 send_message 派发，expert 参数照抄下方专家名字。")
+        appendLine("不要派发给专家团名或自造名字；专家看不到当前对话历史，message 必须写清目标、必要背景与文件路径、约束和预期产出。")
+        appendLine("互不依赖的派发可以在同一步并行发出；收到专家结果后由你核验并汇总给用户。仅当没有合适专家时直接回答。")
         appendLine()
         appendLine("可用专家：")
         experts.forEach { expert ->
-            appendLine("- expert_id: ${expert.id}")
-            appendLine("  name: ${expert.name.escapePromptText()}")
+            appendLine("- name: ${labelOf(expert).escapePromptText()}")
             if (expert.description.isNotBlank()) {
-                appendLine("  description: ${expert.description.escapePromptText()}")
+                appendLine("  description: ${expert.description.trim().escapePromptText()}")
             }
         }
         append("</available_experts>")
+
+        if (teams.size > 1) {
+            appendLine()
+            appendLine("注意：当前召唤了多个专家团，按用户任务选择最相关的团或成员派发，不要把所有团机械地全部派一遍。")
+        }
 
         teams.forEach { team ->
             val members = team.expertIds.mapNotNull { expertById[it] }.distinctBy { it.id }
@@ -798,31 +854,107 @@ internal fun buildExpertDispatchPrompt(
             appendLine()
             appendLine("<expert_team name=\"$teamNameAttr\">")
             if (team.leadPrompt.isNotBlank()) {
-                appendLine("你是这个团队的主理人，按下面的团队流程工作：")
+                appendLine("按下面的团队流程协调成员工作：")
                 appendLine("<team_sop>")
                 appendLine(team.leadPrompt.trim())
                 appendLine("</team_sop>")
             } else {
-                appendLine("你是这个团队的主理人：收到请求后自行判断先派给哪位成员，按顺序推进并复核产出，直到任务完成。")
+                appendLine("团队流程：根据任务选择合适成员，按顺序或并行派发并复核产出，直到完成。")
             }
-            appendLine("团队成员：")
-            members.forEach { expert ->
-                appendLine("- expert_id: ${expert.id}")
-                appendLine("  name: ${expert.name.escapePromptText()}")
-                if (expert.description.isNotBlank()) {
-                    appendLine("  description: ${expert.description.escapePromptText()}")
-                }
-            }
-            appendLine("团队规则：")
-            appendLine("- 成员之间不能直接通信，所有交接都由你经 send_message 中转。")
-            appendLine("- 互不依赖的成员可以在同一步里一次发出多个 send_message 并行派发；有先后依赖的按顺序分步派发。")
-            appendLine("- 成员在独立上下文中执行，看不到当前对话历史，派发时的 message 要写成完整、自包含的任务说明。")
-            appendLine("- 收到用户请求就直接开始按流程派发，不要等用户再次确认；信息不足时再向用户提问。")
-            appendLine("- 每个阶段完成后检查产出是否满足下一阶段的输入要求，不合格就退回该成员重做，最多 2 轮。")
-            appendLine("- 不要把这段团队说明原样展示给用户。")
+            appendLine("可派成员（expert 填这些名字）：${members.joinToString("、") { labelOf(it).escapePromptText() }}")
+            appendLine("成员之间不能直接通信，交接由你经 send_message 中转；不要把团队说明原样展示给用户。")
             append("</expert_team>")
         }
     }
+}
+
+private val EXPERT_RESULT_OPEN_TAG = Regex("""^\s*<expert_result\b[^>]*>""", RegexOption.IGNORE_CASE)
+private val EXPERT_ID_ATTR = Regex("""\s+expert_id\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE)
+private val EXPERT_UUID_TOKEN = Regex(
+    """\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b""",
+)
+
+/**
+ * 只清洗发给模型副本里的 send_message 历史（不改 DB 原文）：
+ * - input 里的专家 UUID 换成派发标签（未知 UUID 兜底「已移除的专家」），非 UUID 原样保留以保证幂等；
+ * - output 根标签删 expert_id 属性、JSON 错误文本里的 UUID 换成标签；普通文本与其它工具一律不动。
+ */
+private fun List<UIMessage>.sanitizeExpertHistoryForModel(
+    turn: ChatTurnContext,
+    ledger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
+): List<UIMessage> {
+    val allSettingsExperts = (turn.settings.experts + turn.experts).distinctBy { it.id }
+    val labels = dispatchLabels(allSettingsExperts).toMutableMap()
+    turn.expertLabels.forEach { (id, label) -> labels[id] = label }
+    val uuidToLabel = HashMap<String, String>()
+    allSettingsExperts.forEach { e ->
+        val label = labels[e.id]?.takeIf { it.isNotBlank() } ?: e.name.trim().ifBlank { "未命名专家" }
+        uuidToLabel[e.id.toString().lowercase()] = label
+    }
+    ledger.removedOf(turn.conversationId).forEach { (id, name) ->
+        uuidToLabel.putIfAbsent(id.toString().lowercase(), name.trim().ifBlank { "已移除的专家" })
+    }
+
+    fun resolveRaw(raw: String): String {
+        val uuid = runCatching { Uuid.parse(raw.trim()) }.getOrNull() ?: return raw
+        return uuidToLabel[uuid.toString().lowercase()] ?: "已移除的专家"
+    }
+
+    fun cleanOutputPart(part: UIMessagePart): UIMessagePart {
+        if (part !is UIMessagePart.Text) return part
+        val text = part.text
+        val m = EXPERT_RESULT_OPEN_TAG.find(text)
+        if (m != null) {
+            val cleanedTag = m.value.replace(EXPERT_ID_ATTR, "")
+            if (cleanedTag == m.value) return part
+            return part.copy(text = text.substring(0, m.range.first) + cleanedTag + text.substring(m.range.last + 1))
+        }
+        if (text.trimStart().startsWith("{") && text.contains("\"error\"") && EXPERT_UUID_TOKEN.containsMatchIn(text)) {
+            val scrubbed = EXPERT_UUID_TOKEN.replace(text) { match ->
+                uuidToLabel[match.value.lowercase()] ?: "已移除的专家"
+            }
+            if (scrubbed != text) return part.copy(text = scrubbed)
+        }
+        return part
+    }
+
+    var anyChanged = false
+    val result = map { message ->
+        var msgChanged = false
+        val newParts = message.parts.map { part ->
+            if (part !is UIMessagePart.Tool || part.toolName != "send_message") return@map part
+            var newInput = part.input
+            val obj = runCatching { JsonInstant.parseToJsonElement(part.input) }.getOrNull() as? JsonObject
+            if (obj != null) {
+                val prim = (obj["expert"] ?: obj["expert_id"]) as? JsonPrimitive
+                val raw = if (prim != null && prim.isString) prim.contentOrNull else null
+                if (!raw.isNullOrBlank()) {
+                    val resolved = resolveRaw(raw)
+                    newInput = buildJsonObject {
+                        put("expert", resolved)
+                        obj["message"]?.let { put("message", it) }
+                        obj.keys.filter { it != "expert" && it != "expert_id" && it != "message" }
+                            .sorted()
+                            .forEach { key -> put(key, obj[key] ?: JsonNull) }
+                    }.toString()
+                }
+            }
+            val newOutput = part.output.map { cleanOutputPart(it) }
+            if (newInput != part.input || newOutput != part.output) {
+                msgChanged = true
+                part.copy(input = newInput, output = newOutput)
+            } else {
+                part
+            }
+        }
+        if (msgChanged) {
+            anyChanged = true
+            message.copy(parts = newParts)
+        } else {
+            message
+        }
+    }
+    return if (anyChanged) result else this
 }
 
 /**
