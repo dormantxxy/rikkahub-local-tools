@@ -906,9 +906,11 @@ object GithubTools {
                 val resolvedFiles = mutableListOf<Pair<String, String>>()
                 for (f in files) {
                     val fo = f.jsonObject ?: return@tool "files 每项必须是对象 {path, content} 或 {path, content_from_workspace}"
-                    val path = runCatching {
-                        fo["path"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.jsonPrimitive?.contentOrNull
-                    }.getOrNull() ?: return@tool "files 每项需要 path"
+                    val path = when (val el = fo["path"]) {
+                        is kotlinx.serialization.json.JsonPrimitive ->
+                            if (el.isString) el.content else return@tool "文件 path 必须是字符串"
+                        else -> return@tool "files 每项需要字符串 path"
+                    }
                     if (path.isBlank() || path.contains("..") || path.startsWith("/") || path.endsWith("/") || path.contains("//")) {
                         return@tool "文件路径非法：$path（需为仓库内相对路径）"
                     }
