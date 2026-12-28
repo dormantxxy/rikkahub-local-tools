@@ -160,7 +160,7 @@ fun ChatInput(
     summonedTeamIds: List<Uuid> = emptyList(),
     // 只召唤了一位专家时的直接对话模式（true = 直接跟专家聊，false = 交给主模型派发）
     expertDirect: Boolean = false,
-    // 会话开启了「AI 生成专家」：模型可用 create_expert / create_expert_team 创建
+    // 会话开启了「AI 生成专家」：模型可用 create_expert / save_expert_team 等工具创建
     expertCreator: Boolean = false,
     onUpdateExperts: (List<Uuid>, List<Uuid>, Boolean) -> Unit = { _, _, _ -> },
     onUpdateExpertCreator: (Boolean) -> Unit = {},
