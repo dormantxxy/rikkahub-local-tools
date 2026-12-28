@@ -258,7 +258,7 @@ private fun installSkillFromUrlTool(
         put("display_name", StudioCommon.prop("string", "可选：安装列表里显示的友好名称"))
         put("description", StudioCommon.prop("string", "可选：安装列表显示的一句话简介"))
         put("domain", StudioCommon.prop("string", "可选：领域标签"))
-        put("assign_to", StudioCommon.propStringArray("可选：安装后自动把该技能勾选给这些专家（id 或名称）"))
+        put("assign_to", StudioCommon.propStringArray("可选：安装后自动把该技能勾选给这些专家（填专家名称数组）"))
     },
 ) { args ->
     val (urlRaw, uErr) = StudioCommon.stringField(args, "url"); if (uErr != null) return@studioTool StudioCommon.fail("INVALID_PARAM", uErr)
@@ -383,7 +383,7 @@ private fun installSkillFromPathTool(
         put("subpath", StudioCommon.prop("string", "可选：zip 内部或目录内部具体技能子目录（一个包内有多个技能或嵌套多层目录时指定）"))
         put("display_name", StudioCommon.prop("string", "可选：安装列表显示名称"))
         put("description", StudioCommon.prop("string", "可选：简介"))
-        put("assign_to", StudioCommon.propStringArray("可选：安装后自动勾选给这些专家（id 或名称）"))
+        put("assign_to", StudioCommon.propStringArray("可选：安装后自动勾选给这些专家（填专家名称数组）"))
     },
 ) { args ->
     val (pathRaw, pErr) = StudioCommon.stringField(args, "path"); if (pErr != null) return@studioTool StudioCommon.fail("INVALID_PARAM", pErr)
@@ -474,7 +474,7 @@ private fun createSkillFromContentTool(
         put("display_name", StudioCommon.prop("string", "可选：安装列表显示名称"))
         put("description", StudioCommon.prop("string", "可选：简介"))
         put("domain", StudioCommon.prop("string", "可选：领域标签"))
-        put("assign_to", StudioCommon.propStringArray("可选：安装后自动勾选给这些专家（id 或名称）"))
+        put("assign_to", StudioCommon.propStringArray("可选：安装后自动勾选给这些专家（填专家名称数组）"))
     },
 ) { args ->
     val (skillMd, mErr) = StudioCommon.stringField(args, "skill_md"); if (mErr != null) return@studioTool StudioCommon.fail("INVALID_PARAM", mErr)
