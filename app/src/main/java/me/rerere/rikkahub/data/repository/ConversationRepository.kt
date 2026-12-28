@@ -360,6 +360,39 @@ class ConversationRepository(
         withIndexRecovery(Unit) { messageFtsManager.indexConversation(conversation) }
     }
 
+    /** Fork 会话同事务复制相关 send_message 的详情行（Kotlin 侧替换带 NUL 的分隔符前缀，不解析 stepsJson） */
+    suspend fun insertForkConversation(conversation: Conversation, sourceConversationId: String) {
+        val newId = conversation.id.toString()
+        val toolCallIds = conversation.messageNodes
+            .flatMap { it.messages }
+            .flatMap { it.getTools() }
+            .filter { it.toolName == "send_message" }
+            .map { it.toolCallId }
+            .toSet()
+        database.withTransaction {
+            conversationDAO.insert(conversationToConversationEntity(conversation))
+            saveMessageNodes(newId, conversation.messageNodes)
+            if (toolCallIds.isNotEmpty()) {
+                val oldPrefix = "$sourceConversationId\u0000"
+                val now = System.currentTimeMillis()
+                val rows = database.expertRunDao().listByConversation(sourceConversationId)
+                    .filter { row -> row.id.startsWith(oldPrefix) && row.id.removePrefix(oldPrefix) in toolCallIds }
+                    .map { row ->
+                        val unfinished = row.status == "running" || row.status == "awaiting_approval"
+                        row.copy(
+                            id = "$newId\u0000" + row.id.removePrefix(oldPrefix),
+                            conversationId = newId,
+                            status = if (unfinished) "interrupted" else row.status,
+                            finishedAt = if (unfinished) (row.finishedAt ?: now) else row.finishedAt,
+                            error = if (unfinished && row.error.isBlank()) "会话分叉时原任务仍在运行，此副本保留分叉前已写入的过程" else row.error,
+                        )
+                    }
+                if (rows.isNotEmpty()) database.expertRunDao().insertAllIgnore(rows)
+            }
+        }
+        withIndexRecovery(Unit) { messageFtsManager.indexConversation(conversation) }
+    }
+
     suspend fun updateConversation(conversation: Conversation) {
         database.withTransaction {
             conversationDAO.update(
