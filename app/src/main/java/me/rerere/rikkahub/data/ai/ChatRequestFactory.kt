@@ -131,6 +131,8 @@ class ChatRequestFactory(
     private val expertRunRepository: ExpertRunRepository,
     private val expertRemovalLedger: me.rerere.rikkahub.data.repository.ExpertRemovalLedger,
     private val expertRunRegistry: ExpertRunRegistry,
+    private val skillMarket: me.rerere.rikkahub.data.skills.SkillMarket,
+    private val httpClient: okhttp3.OkHttpClient,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -159,7 +161,7 @@ class ChatRequestFactory(
         val teamExpertIds = teams.flatMap { it.expertIds }.toSet()
         val experts = settings.experts.filter { it.id in conversation.expertIds || it.id in teamExpertIds }
         // 开了「AI 生成」才追加创建专家/团的工具；放在这里让对话、压缩等所有请求前缀一致
-        val creatorTools = if (conversation.expertCreator) buildExpertCreatorTools(settingsStore) else emptyList()
+        val creatorTools = if (conversation.expertCreator) buildExpertCreatorTools(settingsStore, skillManager, skillMarket, httpClient, workDirProvider = { conversation.workspaceCwd }) else emptyList()
 
         // 单专家直接聊：只召唤了一位专家、没召唤团，且会话选了直接模式 → 整个对话由该专家回复，
         // 不注册 send_message、不注入编排者提示词
@@ -376,7 +378,7 @@ class ChatRequestFactory(
             }
         }
 
-        // 流式时事件很密：内存实时状态每次都更新，落库节流到 800ms 一次（结束/取消时一定落最终状态）
+        // 流式时事件很密：内存实时状态每次都更新；取消单步字数上限后落库节流到 1.5s 一次减少大运行记录写盘压力（结束/取消时一定完整落库）
         var lastPersistedAt = 0L
         suspend fun applyMessage(message: UIMessage, persistNow: Boolean = false) {
             val current = expertRun ?: return
@@ -384,7 +386,7 @@ class ChatRequestFactory(
             expertRun = updated
             expertRunRepository.publishActive(updated)
             val now = System.currentTimeMillis()
-            if (persistNow || now - lastPersistedAt >= 800L) {
+            if (persistNow || now - lastPersistedAt >= 1500L) {
                 lastPersistedAt = now
                 expertRunRepository.persist(updated)
             }
@@ -660,9 +662,13 @@ class ChatRequestFactory(
 
 /** 「AI 生成」开启时追加到系统提示词的一句说明；未开启时不出现 */
 private const val EXPERT_CREATOR_HINT =
-    "用户已开启「让模型创建专家」：当用户要求创建/生成专家或专家团时，调用 create_expert 或 " +
-        "create_expert_team 工具创建，数量与内容按用户要求来，不要自行设限；新创建的专家/专家团只加入列表，" +
-        "用户自己勾选后才会参与当前对话。用户没有要求时不要主动创建。"
+    "用户已开启「让模型创建专家 / AI 生成」。当用户要求创建、修改、删除专家或专家团，或要求安装、编辑、卸载技能时，可使用对应工具：" +
+        "专家与团用 list_expert_studio（先查 id/原名）、create_expert、update_expert、delete_expert、save_expert_team、delete_expert_team；" +
+        "技能市场用 search_skill_market、install_market_skill；网络或工作区技能用 install_skill_from_url、install_skill_from_path（工作区已下载的 zip/目录）、create_skill_from_content；" +
+        "已安装技能维护用 read_expert_skill、edit_expert_skill、uninstall_expert_skill。\n" +
+        "规则：1）用户明确要求安装/修改/创建时才操作，没要求不主动做；2）技能装上只是进入已安装列表，要让某位专家用上必须给它 enabled_skills 或在安装工具传 assign_to；\n" +
+        "3）技能名取安装返回的 installed_name（不是中文显示名）；修改专家时只传要改的字段，工具/数组恢复继承传 inherit_local_tools=true；\n" +
+        "4）新建的专家/团和已装技能只进列表，用户勾选后才参与当前对话；结果不要自行限制长短，需要多少内容就提供多少。"
 
 private const val CONTINUATION_HINT =
     "The conversation history before this point was replaced by the summary above. " +
@@ -813,28 +819,26 @@ internal fun buildExpertDispatchPrompt(
     }
 }
 
-private const val MAX_EXPERT_STEP_CHARS = 20_000
-
-/** 截断到上限；超限才复制子串，并清掉落单代理字符（防切坏 emoji/CJK 扩展） */
-private fun String.capStep(): String =
-    if (length <= MAX_EXPERT_STEP_CHARS) {
-        this
-    } else {
-        substring(0, MAX_EXPERT_STEP_CHARS).replaceLoneSurrogates() + "\n…（过长已截断）"
-    }
+/**
+ * 详情页运行步骤存储：大幅放宽单步上限至 10 万字并清理落单代理字符。
+ * 主模型拿到的专家结果不经这里（在 ExpertTool 里全文无截断返回）；
+ * 这里设 10 万字上限只为防止单行 stepsJson 超过 Android SQLite CursorWindow 2MB 上限导致详情页整行读不出。
+ */
+private fun String.cleanStep(): String =
+    if (length <= 100_000) replaceLoneSurrogates() else substring(0, 100_000).replaceLoneSurrogates()
 
 /** 把专家子代理的消息 parts 转成运行记录步骤（思考 / 回复文本 / 工具调用） */
 private fun UIMessage.toExpertRunSteps(): List<ExpertRunStep> = parts.mapNotNull { part ->
     when (part) {
         is UIMessagePart.Reasoning -> ExpertRunStep(
             type = "reasoning",
-            text = part.reasoning.capStep(),
+            text = part.reasoning.cleanStep(),
             startedAt = part.createdAt.toEpochMilliseconds(),
             finishedAt = part.finishedAt?.toEpochMilliseconds(),
         )
 
         is UIMessagePart.Text -> part.text.takeIf { it.isNotBlank() }?.let { text ->
-            ExpertRunStep(type = "text", text = text.capStep())
+            ExpertRunStep(type = "text", text = text.cleanStep())
         }
 
         is UIMessagePart.Tool -> {
@@ -848,8 +852,8 @@ private fun UIMessage.toExpertRunSteps(): List<ExpertRunStep> = parts.mapNotNull
                 type = "tool",
                 toolName = part.toolName,
                 toolCallId = part.toolCallId,
-                input = part.input.capStep(),
-                output = outputText.capStep(),
+                input = part.input.cleanStep(),
+                output = outputText.cleanStep(),
                 status = when {
                     part.isExecuted -> if (isError) "error" else "done"
                     part.startedAt != null -> "running"
