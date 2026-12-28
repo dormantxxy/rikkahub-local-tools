@@ -197,7 +197,7 @@ val dataSourceModule = module {
             .proxySelector(SettingsProxySelector(settingsStore))
             .proxyAuthenticator(SettingsProxyAuthenticator(settingsStore))
             .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.MINUTES)
+            .readTimeout(30, TimeUnit.MINUTES)
             .writeTimeout(120, TimeUnit.SECONDS)
             .followSslRedirects(true)
             .followRedirects(true)
@@ -293,7 +293,7 @@ val dataSourceModule = module {
             engine {
                 config {
                     connectTimeout(20, TimeUnit.SECONDS)
-                    readTimeout(10, TimeUnit.MINUTES)
+                    readTimeout(30, TimeUnit.MINUTES)
                     writeTimeout(120, TimeUnit.SECONDS)
                     followSslRedirects(true)
                     followRedirects(true)
