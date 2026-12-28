@@ -147,11 +147,11 @@ private fun installMarketSkillTool(
     settingsStore: SettingsStore,
 ): Tool = StudioCommon.studioTool(
     name = "install_market_skill",
-    description = "从内置技能市场安装一个技能包到专家技能库（与在技能市场手动安装效果完全一致：进入已安装列表并显示中文名）。安装后默认只进入列表，可用 assign_to 指定给哪些专家（id 或名称）同时勾选上。",
+    description = "从内置技能市场安装一个技能包到专家技能库（与在技能市场手动安装效果完全一致：进入已安装列表并显示中文名）。安装后默认只进入列表，可用 assign_to 指定给哪些专家（填专家名称）同时勾选上。",
     required = listOf("market_id"),
     props = {
         put("market_id", StudioCommon.prop("string", "技能市场的技能 id（通过 search_skill_market 获取）"))
-        put("assign_to", StudioCommon.propStringArray("可选：安装后自动把该技能勾选给这些专家（专家 id 或专家名称）"))
+        put("assign_to", StudioCommon.propStringArray("可选：安装后自动把该技能勾选给这些专家（填专家名称数组）"))
     },
 ) { args ->
     val (marketIdRaw, mErr) = StudioCommon.stringField(args, "market_id"); if (mErr != null) return@studioTool StudioCommon.fail("INVALID_PARAM", mErr)
