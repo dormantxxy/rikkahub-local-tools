@@ -46,6 +46,9 @@ class ExpertRunRepository(private val dao: ExpertRunDAO) {
     private val _activeRuns = MutableStateFlow<Map<String, ExpertRun>>(emptyMap())
     val activeRuns: StateFlow<Map<String, ExpertRun>> = _activeRuns
 
+    /** 同步读内存实时表（运行中与结束后 3 秒内的终态都在这里），绝不查数据库 */
+    fun getActiveRunNow(id: String): ExpertRun? = _activeRuns.value[id]
+
     suspend fun getRun(id: String): ExpertRun? {
         _activeRuns.value[id]?.let { return it }
         return withContext(Dispatchers.IO) {
