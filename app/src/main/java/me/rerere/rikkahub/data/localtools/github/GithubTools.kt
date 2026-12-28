@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.localtools.github
 
+import me.rerere.rikkahub.utils.replaceLoneSurrogates
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -588,7 +590,7 @@ object GithubTools {
                         a.str("branch").takeIf { it.isNotBlank() }?.let { q["branch"] = it }
                         val resp = c.call("GET", c.path("repos", repo, "actions", "runs"), q)
                         if (!resp.ok) return@tool resp.body
-                        val items = resp.json.arr().mapNotNull { e ->
+                        val items = resp.json.arr("workflow_runs").mapNotNull { e ->
                             val o = e.obj() ?: return@mapNotNull null
                             "#${o.str("run_number")} id=${o.str("id")} [${o.str("status")}/${o.str("conclusion") ?: "-"}] ${o.str("head_branch")} ${o.str("head_sha").take(8)} ${o.str("display_title").take(40)}"
                         }
@@ -617,14 +619,14 @@ object GithubTools {
                             o = resp.json.obj() ?: return@tool "响应解析失败"
                         }
                         val jobs = c.call("GET", c.path("repos", repo, "actions", "runs", runId, "jobs"))
-                        val jobLines = if (jobs.ok) jobs.json.arr().mapNotNull { j ->
+                        val jobLines = if (jobs.ok) jobs.json.arr("jobs").mapNotNull { j ->
                             val jo = j.obj() ?: return@mapNotNull null
                             val failedStep = jo.arr("steps").mapNotNull { s -> s.obj() }.firstOrNull { it.str("conclusion") == "failure" }
                             val stepInfo = failedStep?.let { "，失败步骤: ${it.str("name")}(#${it.str("number")})" } ?: ""
                             "job=${jo.str("id")} [${jo.str("status")}/${jo.str("conclusion") ?: "-"}] ${jo.str("name")}$stepInfo"
                         } else emptyList()
                         val artifacts = c.call("GET", c.path("repos", repo, "actions", "runs", runId, "artifacts"), mapOf("per_page" to "30"))
-                        val artifactLines = if (artifacts.ok) artifacts.json.arr().mapNotNull { art ->
+                        val artifactLines = if (artifacts.ok) artifacts.json.arr("artifacts").mapNotNull { art ->
                             art.obj()?.let { "artifact id=${it.str("id")} name=${it.str("name")} size=${it.str("size_in_bytes")}" }
                         } else emptyList()
                         buildString {
@@ -647,7 +649,7 @@ object GithubTools {
                         val runId = a.str("run_id").ifBlank { return@tool "action=errors 需要 run_id" }
                         val jobs = c.call("GET", c.path("repos", repo, "actions", "runs", runId, "jobs"))
                         if (!jobs.ok) return@tool jobs.body
-                        val failedJobs = jobs.json.arr().mapNotNull { j -> j.obj() }.filter { it.str("conclusion") == "failure" }
+                        val failedJobs = jobs.json.arr("jobs").mapNotNull { j -> j.obj() }.filter { it.str("conclusion") == "failure" }
                         if (failedJobs.isEmpty()) return@tool "没有失败的 job；请确认构建结论后重试"
                         val outputs = failedJobs.take(3).map { jo ->
                             val jobId = jo.str("id")
@@ -694,7 +696,7 @@ object GithubTools {
                             return@tool "action=download_artifact 需要 artifact_id（从 gh_actions(action=get) 的产物列表获取）"
                         }
                         val artifacts = c.call("GET", c.path("repos", repo, "actions", "artifacts"), mapOf("per_page" to "100"))
-                        val match = if (artifacts.ok) artifacts.json.arr().mapNotNull { it.obj() }
+                        val match = if (artifacts.ok) artifacts.json.arr("artifacts").mapNotNull { it.obj() }
                             .firstOrNull { it.str("id") == artifactId } else null
                         if (match == null) {
                             return@tool "artifact_id=$artifactId 不属于本仓库或不存在；请用 gh_actions(action=get, run_id=$runId) 查看产物列表"
@@ -875,14 +877,15 @@ object GithubTools {
                     putString("message", "必填，提交说明")
                     put("files", buildJsonObject {
                         put("type", "array")
-                        put("description", "文件数组，每项 {path: 仓库内相对路径, content: UTF-8 文本全文}")
+                        put("description", "文件数组，每项 {path: 仓库内相对路径, content} 或 {path, content_from_workspace}（二选一，后者从工作区读文件，适合大文件）")
                         put("items", buildJsonObject {
                             put("type", "object")
                             put("properties", buildJsonObject {
                                 put("path", buildJsonObject { put("type", "string") })
                                 put("content", buildJsonObject { put("type", "string") })
+                                put("content_from_workspace", buildJsonObject { put("type", "string") })
                             })
-                            putJsonArray("required") { add("path"); add("content") }
+                            putJsonArray("required") { add("path") }
                         })
                     })
                 },
@@ -892,7 +895,7 @@ object GithubTools {
                 val branch = a.str("branch").ifBlank { return@tool "branch 必填" }
                 val baseSha = a.str("base_sha").ifBlank { return@tool "base_sha 必填（防覆盖校验）" }
                 val message = a.str("message").ifBlank { return@tool "message 必填" }
-                val files = a.jsonObject?.get("files")?.jsonArray ?: return@tool "files 必须是数组 [{path, content}]"
+                val files = a.jsonObject?.get("files")?.jsonArray ?: return@tool "files 必须是数组 [{path, content} 或 {path, content_from_workspace}]"
                 if (files.isEmpty()) return@tool "files 为空"
                 val head = c.call("GET", c.path("repos", repo, "git", "ref", "heads", branch))
                 if (!head.ok) return@tool head.body
@@ -900,13 +903,51 @@ object GithubTools {
                 if (remoteSha != baseSha) {
                     return@tool "base_sha 不匹配：远端 head=$remoteSha，你提交的 base_sha=$baseSha，未提交。请重新读取最新状态后再试"
                 }
-                val blobShas = mutableListOf<Pair<String, String>>()
+                val resolvedFiles = mutableListOf<Pair<String, String>>()
                 for (f in files) {
-                    val fo = f.jsonObject ?: continue
-                    val path = fo.get("path")?.jsonPrimitive?.content ?: continue
-                    val content = fo.get("content")?.jsonPrimitive?.content ?: continue
-                    if (path.contains("..")) continue
-                    if (content.toByteArray().size > 1024 * 1024) return@tool "文件 $path 超过单文件 1MB 限制，未提交"
+                    val fo = f.jsonObject ?: return@tool "files 每项必须是对象 {path, content} 或 {path, content_from_workspace}"
+                    val path = runCatching {
+                        fo["path"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.jsonPrimitive?.contentOrNull
+                    }.getOrNull() ?: return@tool "files 每项需要 path"
+                    if (path.isBlank() || path.contains("..") || path.startsWith("/") || path.endsWith("/") || path.contains("//")) {
+                        return@tool "文件路径非法：$path（需为仓库内相对路径）"
+                    }
+                    val inline = when (val el = fo["content"]) {
+                        null, kotlinx.serialization.json.JsonNull -> null
+                        is kotlinx.serialization.json.JsonPrimitive ->
+                            if (el.isString) el.content else return@tool "文件 $path 的 content 必须是字符串"
+                        else -> return@tool "文件 $path 的 content 必须是字符串"
+                    }
+                    val wsPath = when (val el = fo["content_from_workspace"]) {
+                        null, kotlinx.serialization.json.JsonNull -> null
+                        is kotlinx.serialization.json.JsonPrimitive ->
+                            if (el.isString) el.content else return@tool "文件 $path 的 content_from_workspace 必须是字符串"
+                        else -> return@tool "文件 $path 的 content_from_workspace 必须是字符串"
+                    }
+                    if ((inline == null) == (wsPath == null)) {
+                        return@tool "文件 $path 的 content 与 content_from_workspace 必须二选一"
+                    }
+                    val content = if (inline != null) {
+                        inline
+                    } else {
+                        val wf = resolveWorkspaceFile(c, wsPath!!)
+                            ?: return@tool "工作区文件不存在: $wsPath"
+                        if (wf.length() > 10L * 1024 * 1024) return@tool "工作区文件 $wsPath 超过 10MB 限制，未提交"
+                        val bytes = wf.readBytes()
+                        if (bytes.size > 10 * 1024 * 1024) return@tool "工作区文件 $wsPath 超过 10MB 限制，未提交"
+                        if (bytes.contains(0.toByte())) return@tool "工作区文件 $wsPath 是二进制，gh_push 只支持 UTF-8 文本"
+                        val decoder = Charsets.UTF_8.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        runCatching { decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString() }
+                            .getOrElse { return@tool "工作区文件 $wsPath 不是合法 UTF-8 文本" }
+                    }
+                    if (content.toByteArray().size > 10 * 1024 * 1024) return@tool "文件 $path 超过单文件 10MB 限制，未提交"
+                    resolvedFiles.add(path to content)
+                }
+                if (resolvedFiles.isEmpty()) return@tool "files 里没有有效文件"
+                val blobShas = mutableListOf<Pair<String, String>>()
+                for ((path, content) in resolvedFiles) {
                     val blob = c.call("POST", c.path("repos", repo, "git", "blobs"), body = buildJsonObject {
                         put("content", Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8)))
                         put("encoding", "base64")
@@ -976,7 +1017,7 @@ object GithubTools {
     private const val SEARCH_DESC =
         "GitHub 搜索：code（自动限定 repo）/repos/issues，返回前 20 条摘要。"
     private const val PUSH_DESC =
-        "一次提交多个文件到指定分支：base_sha 必须与远端 head 一致（防覆盖），冲突时返回远端最新 head 与提示；适合大文件与多文件批量提交。"
+        "一次提交多个文件到指定分支：base_sha 必须与远端 head 一致（防覆盖），冲突时返回远端最新 head 与提示；files 项支持 content 或 content_from_workspace（从工作区读，适合大文件），一次提交只有一个 commit。"
 
 
     private fun resolveWorkspaceFile(client: GithubClient, path: String): File? {
@@ -985,7 +1026,7 @@ object GithubTools {
         val f = if (p.isAbsolute) p else File(root, path)
         val canon = runCatching { f.canonicalFile }.getOrElse { return null }
         if (!canon.isFile) return null
-        val trusted = canon.absolutePath.startsWith(root.absolutePath) ||
+        val trusted = canon.absolutePath.startsWith(root.absolutePath + File.separator) ||
             canon.absolutePath.startsWith("/storage/emulated/0/RikkaHub/")
         return if (trusted) canon else null
     }
@@ -1024,6 +1065,8 @@ object GithubTools {
                     } else {
                         finish(client, handler(parsed, client), name)
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: GithubRepoException) {
                     e.message ?: "repo 参数错误"
                 } catch (e: Throwable) {
@@ -1039,7 +1082,7 @@ object GithubTools {
         val next = lines.filter { it.trimStart().startsWith("next:") }.joinToString("\n")
         val body = lines.filterNot { it.trimStart().startsWith("next:") }.joinToString("\n")
         val out = client.compact(body.ifBlank { "(无输出)" })
-        return if (next.isNotEmpty()) "$out\n$next" else out
+        return (if (next.isNotEmpty()) "$out\n$next" else out).replaceLoneSurrogates()
     }
 }
 
