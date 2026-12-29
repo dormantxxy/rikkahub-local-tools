@@ -126,6 +126,12 @@ private fun listExpertStudioTool(settingsStore: SettingsStore, skillManager: Ski
                 putJsonArray("reasoning_levels") { StudioCommon.REASONING_LEVELS.forEach { add(it) } }
                 putJsonArray("local_tools") { StudioCommon.LOCAL_TOOL_IDS.forEach { add(it) } }
                 put("local_tools_note", "local_tools 设为具体列表后专家按该列表使用本地工具（不再继承助手本地工具），但仍继承助手的 MCP 服务与联网搜索设置；github 工具需应用内已配置 GitHub Token")
+                putJsonArray("icon_options") {
+                    StudioCommon.EXPERT_ICON_KEYS.forEach { (key, label) ->
+                        add(buildJsonObject { put("key", key); put("label", label) })
+                    }
+                }
+                put("icon_url_note", "头像 icon 参数支持内置头像 key 或中文名，也可直接传 http(s) 图片 URL")
                 val models = StudioCommon.chatModelOptionsJson(settings)
                 put("chat_models_total", models.size)
                 putJsonArray("chat_models") { models.take(150).forEach { m -> add(m) } }
@@ -188,7 +194,7 @@ private fun createExpertStudioTool(settingsStore: SettingsStore, skillManager: S
             put("description", StudioCommon.prop("string", "一句话介绍这位专家做什么"))
             put("system_prompt", StudioCommon.prop("string", "专家的系统提示词（兼容参数名 systemPrompt）"))
             put("systemPrompt", StudioCommon.prop("string", "system_prompt 的兼容别名"))
-            put("icon", StudioCommon.prop("string", "可选图标标识，默认 users"))
+            put("icon", StudioCommon.prop("string", "可选头像：1）内置头像名 key（如 code 代码、shield 安全、pencil 写作、book 阅读、palette 设计、chart 数据、globe 网络、users 团队 等，也可直接填中文名如「安全」；完整 34 个可用 list_expert_studio(kind=options) 查 icon_options）；2）网络头像图片链接（https:// 或 http:// 开头的图片 URL，圆形显示）。"))
             put("temperature", StudioCommon.prop("number", "温度 0~2，不传或 null 继承会话助手"))
             put("reasoning_level", StudioCommon.prop("string", "思考级别：off/auto/low/medium/high/xhigh/max，默认 auto"))
             put("chat_model", StudioCommon.prop("string", "可选：专家使用的模型名称（填 list_expert_studio(kind=options) 返回的 chat_model 名称），不传或空串跟随会话模型"))
@@ -212,7 +218,9 @@ private fun createExpertStudioTool(settingsStore: SettingsStore, skillManager: S
         val systemPrompt = (promptSnake ?: promptCamel).orEmpty()
         if (systemPrompt.length > 8000) return@studioTool StudioCommon.fail("FIELD_INVALID", "system_prompt 不能超过 8000 字")
         val (iconRaw, i1) = StudioCommon.stringField(args, "icon"); if (i1 != null) return@studioTool StudioCommon.fail("INVALID_PARAM", i1)
-        val icon = iconRaw?.trim().orEmpty().ifBlank { StudioCommon.DEFAULT_ICON }
+        val (normIcon, iconErr) = StudioCommon.normalizeIconInput(iconRaw, StudioCommon.DEFAULT_ICON)
+        if (iconErr != null) return@studioTool StudioCommon.fail("FIELD_INVALID", iconErr)
+        val icon = normIcon
 
         val (temp, tpErr) = StudioCommon.nullableFloatField(args, "temperature"); if (tpErr != null) return@studioTool StudioCommon.fail("FIELD_INVALID", tpErr)
         if (temp != null && (temp < 0f || temp > 2f)) return@studioTool StudioCommon.fail("FIELD_INVALID", "temperature 需在 0~2 之间")
@@ -290,7 +298,7 @@ private fun updateExpertStudioTool(settingsStore: SettingsStore, skillManager: S
             put("new_name", StudioCommon.prop("string", "可选：把专家改名为 new_name"))
             put("description", StudioCommon.prop("string", "可选：一句话介绍（传空串清空；传 null 或不传不修改）"))
             put("system_prompt", StudioCommon.prop("string", "可选：系统提示词（传空串恢复默认角色说明；传 null 或不传不修改）"))
-            put("icon", StudioCommon.prop("string", "可选：图标标识"))
+            put("icon", StudioCommon.prop("string", "可选头像：1）内置头像名 key（如 code 代码、shield 安全、pencil 写作、book 阅读、palette 设计、chart 数据、globe 网络、users 团队 等，也可直接填中文名如「安全」；完整 34 个可用 list_expert_studio(kind=options) 查 icon_options）；2）网络头像图片链接（https:// 或 http:// 开头的图片 URL，圆形显示）。"))
             put("temperature", StudioCommon.prop("number", "可选：温度 0~2（恢复继承用 reset_temperature=true）"))
             put("reset_temperature", StudioCommon.prop("boolean", "设为 true 恢复继承助手温度"))
             put("reasoning_level", StudioCommon.prop("string", "可选：off/auto/low/medium/high/xhigh/max"))
@@ -325,6 +333,8 @@ private fun updateExpertStudioTool(settingsStore: SettingsStore, skillManager: S
         val (sp, s1) = StudioCommon.stringField(args, "system_prompt"); if (s1 != null) return@studioTool StudioCommon.fail("INVALID_PARAM", s1)
         if (sp != null && sp.length > 8000) return@studioTool StudioCommon.fail("FIELD_INVALID", "system_prompt 不能超过 8000 字")
         val (icon, ic1) = StudioCommon.stringField(args, "icon"); if (ic1 != null) return@studioTool StudioCommon.fail("INVALID_PARAM", ic1)
+        val (normIcon, iconErr) = StudioCommon.normalizeIconInput(icon)
+        if (iconErr != null) return@studioTool StudioCommon.fail("FIELD_INVALID", iconErr)
         val (rlRaw, r1) = StudioCommon.stringField(args, "reasoning_level"); if (r1 != null) return@studioTool StudioCommon.fail("INVALID_PARAM", r1)
         val newReasoning: ReasoningLevel? = if (rlRaw.isNullOrBlank()) null else {
             StudioCommon.parseReasoning(rlRaw) ?: return@studioTool StudioCommon.fail("FIELD_INVALID", "未知 reasoning_level: $rlRaw")
@@ -373,7 +383,7 @@ private fun updateExpertStudioTool(settingsStore: SettingsStore, skillManager: S
         // 统一 null 语义：null = 未提供不修改；空串 = 清空字符串；[] = 清空数组；布尔 reset = 恢复继承
         val changeDesc = desc != null
         val changePrompt = sp != null
-        val changeIcon = !icon.isNullOrBlank()
+        val changeIcon = icon != null
         val changeTemp = resetTemp || temp != null
         val changeModel = inhModel || cmUuid != null
         val changeLocal = inhLocal || localToolsValue != null
@@ -396,7 +406,7 @@ private fun updateExpertStudioTool(settingsStore: SettingsStore, skillManager: S
                 if (!nnTrim.isNullOrEmpty()) next = next.copy(name = nnTrim)
                 if (changeDesc) next = next.copy(description = desc.orEmpty().trim())
                 if (changePrompt) next = next.copy(systemPrompt = sp.orEmpty())
-                if (changeIcon) next = next.copy(icon = icon.orEmpty().trim())
+                if (changeIcon) next = next.copy(icon = normIcon)
                 if (newReasoning != null) next = next.copy(reasoningLevel = newReasoning)
                 if (resetTemp) next = next.copy(temperature = null)
                 else if (temp != null) next = next.copy(temperature = temp)
@@ -475,7 +485,7 @@ private fun saveExpertTeamTool(settingsStore: SettingsStore): Tool =
             put("description", StudioCommon.prop("string", "团的简介"))
             put("lead_prompt", StudioCommon.prop("string", "主理人提示词/团队流程（兼容参数名 leadPrompt）"))
             put("leadPrompt", StudioCommon.prop("string", "lead_prompt 兼容别名"))
-            put("icon", StudioCommon.prop("string", "图标标识（可选）"))
+            put("icon", StudioCommon.prop("string", "可选头像：1）内置头像名 key（如 code 代码、shield 安全、pencil 写作、book 阅读、palette 设计、chart 数据、globe 网络、users 团队 等，也可直接填中文名如「安全」；完整 34 个可用 list_expert_studio(kind=options) 查 icon_options）；2）网络头像图片链接（https:// 或 http:// 开头的图片 URL，圆形显示）。"))
             put("member_names", StudioCommon.propStringArray("成员专家名称列表，每项为专家名称（最多 $MAX_TEAM_MEMBERS 个）；省略表示保留原成员"))
         },
     ) { args ->
@@ -487,6 +497,8 @@ private fun saveExpertTeamTool(settingsStore: SettingsStore): Tool =
         val (icon, ic1) = StudioCommon.stringField(args, "icon"); if (ic1 != null) return@studioTool StudioCommon.fail("INVALID_PARAM", ic1)
         if (lp != null && lpCamel != null && lp != lpCamel) return@studioTool StudioCommon.fail("CONFLICTING_PARAMS", "lead_prompt 与 leadPrompt 内容不一致")
         val leadPrompt = lp ?: lpCamel
+        val (normTeamIcon, teamIconErr) = StudioCommon.normalizeIconInput(icon, "users")
+        if (teamIconErr != null) return@studioTool StudioCommon.fail("FIELD_INVALID", teamIconErr)
 
         settingsStore.awaitLoaded()
         val settings = settingsStore.settingsFlow.value
@@ -528,7 +540,7 @@ private fun saveExpertTeamTool(settingsStore: SettingsStore): Tool =
                         name = if (!newName.isNullOrEmpty()) newName else t.name,
                         description = if (desc != null) desc.trim() else t.description,
                         leadPrompt = leadPrompt ?: t.leadPrompt,
-                        icon = if (icon != null) icon.trim() else t.icon,
+                        icon = if (icon != null) normTeamIcon else t.icon,
                         expertIds = memberIds ?: t.expertIds,
                     )
                 })
@@ -555,7 +567,7 @@ private fun saveExpertTeamTool(settingsStore: SettingsStore): Tool =
                             name = if (!newName.isNullOrEmpty()) newName else t.name,
                             description = if (desc != null) desc.trim() else t.description,
                             leadPrompt = leadPrompt ?: t.leadPrompt,
-                            icon = if (icon != null) icon.trim() else t.icon,
+                            icon = if (icon != null) normTeamIcon else t.icon,
                             expertIds = memberIds ?: t.expertIds,
                         )
                     })
@@ -573,7 +585,7 @@ private fun saveExpertTeamTool(settingsStore: SettingsStore): Tool =
         val created = ExpertTeam(
             id = Uuid.random(),
             name = newName,
-            icon = icon?.trim().orEmpty(),
+            icon = normTeamIcon,
             description = desc?.trim().orEmpty(),
             expertIds = memberIds.orEmpty(),
             leadPrompt = leadPrompt.orEmpty(),
