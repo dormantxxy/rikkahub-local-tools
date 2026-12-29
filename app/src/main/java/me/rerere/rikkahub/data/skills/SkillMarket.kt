@@ -8,18 +8,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -32,23 +29,30 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
- * CherryIN Skills 市场（https://skills.cherryin.ai）的只读客户端。
+ * 腾讯 SkillHub 技能市场（https://skillhub.cn/skills?sortBy=stars）只读客户端。
  *
- * 用的是站点的 tRPC 接口（参数从站点前端 JS 里核对过）：
- * - skill.catalogPage：搜索/分类分页（sort=popular/newest/name_asc，mobileSupport=supported，tag=企业版）
- * - skill.catalogCategories：分类列表
- * - skill.getById：技能详情（含 SKILL.md 原文）
- * - /api/skills/<id>/download：技能包 zip
+ * 公开免登录 REST 接口（参数与前端 skill-hub.js 核对过）：
+ * - GET /api/skills：分页列表（page / pageSize / sortBy / order / keyword / category / source / labels）
+ * - GET /api/v1/showcase/trending：飙升榜（官网在该榜前端按筛选条件过滤后分页）
+ * - GET /api/v1/skills/{slug}?namespace={handle}：详情与安全报告
+ * - GET /api/v1/skills/{slug}/overview?namespace={handle}：官方自定义概述（有 hasOverview 时用）
+ * - GET /api/v1/skills/{slug}/files?namespace={handle}&version=...：文件列表
+ * - GET /api/v1/skills/{slug}/file?path=...&namespace={handle}&version=...：读取单个文件文本
+ * - GET /api/v1/skills/{slug}/versions?namespace={handle}：历史版本列表（含 changelog / securityReports）
+ * - GET /api/v1/download?slug={slug}&namespace={handle}&version=...：下载技能 zip 包
  *
- * 网络策略：全局 OkHttpClient 的 readTimeout 是 10 分钟（给模型长连接用），接口挂住时界面会
- * 长时间无响应，所以这里用 newBuilder() 派生带短超时的独立客户端；请求支持协程取消
- * （切搜索词/离开页面立刻取消旧请求），超时/断网/5xx 自动重试一次，错误统一转成中文提示。
+ * 注意：不同作者可上传同名 slug，所以 Item.id 统一用复合标识「handle/slug」（无 handle 时退回 slug），
+ * detail/files/fileContent/download 内部拆出 handle 传给 namespace 参数，避免同名 409 或下错包。
  */
 class SkillMarket(client: OkHttpClient) {
-    /** 市场接口用：连不上 10 秒、15 秒没数据判超时、整次请求最多 20 秒 */
     private val apiClient: OkHttpClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -56,7 +60,6 @@ class SkillMarket(client: OkHttpClient) {
         .callTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    /** 技能包下载用：20 秒没读到新数据才判超时，不限制总时长（20MB 慢网也能下完） */
     private val downloadClient: OkHttpClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -67,55 +70,56 @@ class SkillMarket(client: OkHttpClient) {
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
-        // 接口里有的字段会显式返回 null（如 description.zh），按默认值处理而不是反序列化失败
         coerceInputValues = true
     }
 
-    @Serializable
     data class Localized(val en: String? = null, val zh: String? = null) {
         fun text(): String = zh?.takeIf { it.isNotBlank() } ?: en.orEmpty()
     }
 
-    /** 排序方式（站点参数值） */
+    /** 排序方式（label 为 UI 展示中文名，api 为接口 sortBy 值） */
     enum class Sort(val api: String, val label: String) {
-        POPULAR("popular", "最热"),
-        NEWEST("newest", "最新"),
-        NAME("name_asc", "名称"),
+        POPULAR("stars", "收藏榜"),
+        PAID("paid", "Pay Skill"),
+        TRENDING("trending", "飙升榜"),
+        NEWEST("updated_at", "最近上新"),
     }
 
-    @Serializable
     data class Item(
         val id: String = "",
+        val slug: String = "",
+        val handle: String = "",
+        val iconUrl: String = "",
         val name: Localized = Localized(),
         val description: Localized = Localized(),
         val domain: String = "",
         val author: String = "",
         val version: String = "",
         val tags: List<String> = emptyList(),
-        val mobileSupport: String = "",
-        val packageName: String = "",
-        val packageSize: Long = 0,
-        val hasPackage: Boolean = false,
         val downloads: Int = 0,
+        val stars: Int = 0,
         val releaseDate: String = "",
         val sourceUrl: String = "",
+        val sourceLabel: String = "",
+        val requiresApiKey: Boolean = false,
+        val isPaid: Boolean = false,
+        val hasPackage: Boolean = true,
     ) {
-        val isEnterprise: Boolean get() = "企业版" in tags
-        val supportsMobile: Boolean get() = mobileSupport == "supported"
-        val isCurated: Boolean get() = !SKILLHUB_SOURCE.matches(sourceUrl)
+        val isCurated: Boolean get() = false
+        val isEnterprise: Boolean get() = false
+        val supportsMobile: Boolean get() = false
     }
 
-    @Serializable
     data class Page(
         val items: List<Item> = emptyList(),
         val total: Int = 0,
         val nextCursor: String? = null,
     )
 
-    @Serializable
-    data class Category(val id: String = "", val count: Int = 0)
+    data class Category(val id: String = "", val count: Int = 0, val label: String = "")
 
-    @Serializable
+    data class SecurityTag(val status: String, val label: String)
+
     data class Detail(
         val id: String = "",
         val name: Localized = Localized(),
@@ -124,79 +128,240 @@ class SkillMarket(client: OkHttpClient) {
         val author: String = "",
         val version: String = "",
         val tags: List<String> = emptyList(),
-        val mobileSupport: String = "",
-        val packageName: String = "",
         val packageSize: Long = 0,
-        val hasPackage: Boolean = false,
+        val hasPackage: Boolean = true,
         val downloads: Int = 0,
+        val stars: Int = 0,
         val releaseDate: String = "",
         val sourceUrl: String = "",
         val skillMd: String = "",
-    ) {
-        val isEnterprise: Boolean get() = "企业版" in tags
-        val supportsMobile: Boolean get() = mobileSupport == "supported"
-        val isCurated: Boolean get() = !SKILLHUB_SOURCE.matches(sourceUrl)
-    }
+        val iconUrl: String = "",
+        val sourceLabel: String = "",
+        val requiresApiKey: Boolean = false,
+        val isPaid: Boolean = false,
+        val securityTags: List<SecurityTag> = emptyList(),
+    )
 
-    /** 搜索 / 分页；[query] 为空时就是按分类浏览。q 会同时匹配技能名称、作者和标签 */
+    data class VersionInfo(
+        val version: String,
+        val createdAt: Long,
+        val changelog: String,
+        val securityTags: List<SecurityTag>,
+    )
+
+    data class FileEntry(val path: String, val size: Long)
+
+    /** 固化的分类列表直接返回（不发网络请求） */
+    fun fixedCategories(): List<Category> =
+        FIXED_CATEGORIES.map { (key, label) -> Category(id = key, count = 0, label = label) }
+
+    suspend fun categories(): List<Category> = fixedCategories()
+
+    /** 分页参数：cursor 为页码字符串（首次 null 视为第 1 页）；飙升榜用 offset 游标 */
     suspend fun search(
         query: String = "",
         category: String? = null,
         cursor: String? = null,
         sort: Sort = Sort.POPULAR,
-        mobileOnly: Boolean = false,
-        enterpriseOnly: Boolean = false,
-        limit: Int = 30,
+        source: String = "all",
+        apiKey: String = "all",
+        limit: Int = 24,
     ): Page = withContext(Dispatchers.IO) {
-        val input = buildJsonObject {
-            put("limit", limit)
-            put("locale", "zh")
-            put("sort", sort.api)
-            if (query.isNotBlank()) put("q", query)
-            if (!category.isNullOrBlank()) put("category", category)
-            if (!cursor.isNullOrBlank()) put("cursor", cursor)
-            if (mobileOnly) put("mobileSupport", "supported")
-            if (enterpriseOnly) put("tag", ENTERPRISE_TAG)
+        val safeLimit = limit.coerceIn(1, 50)
+        val labels = buildList {
+            when (apiKey) {
+                "required" -> add("requires_api_key:true")
+                "none" -> add("requires_api_key:false")
+            }
+            if (sort == Sort.PAID) add("pricing_type:paid")
         }
-        val element = trpc("skill.catalogPage", buildJsonObject { put("json", input) }.toString())
-        json.decodeFromJsonElement<Page>(element)
+
+        if (sort == Sort.TRENDING) {
+            val root = getJson("/api/v1/showcase/trending")
+            val arr = root["skills"]?.jsonArray ?: root.jsonObjectOrNull("data")?.get("skills")?.jsonArray ?: jsonEmptyArray()
+            val kw = query.trim().lowercase()
+            val filtered = arr.mapNotNull { it as? JsonObject }.filter { o ->
+                val handle = o.namespaceHandle()
+                val name = o.str("name")
+                val descEn = o.str("description")
+                val descZh = o.str("description_zh")
+                val owner = o.str("ownerName")
+                val labelsObj = o.obj("labels")
+                if (kw.isNotBlank() && !listOf(name, descEn, descZh, owner, o.str("slug"), handle).joinToString(" ").lowercase().contains(kw)) return@filter false
+                if (!category.isNullOrBlank() && category != "pay-skill" && o.str("category") != category) return@filter false
+                if (category == "pay-skill" && !isPaidLabels(labelsObj)) return@filter false
+                val srcField = o.str("source")
+                if (source != "all") {
+                    val dispSrc = if (srcField == "clawhub" && o.str("claim_state") == "claimed") "community" else srcField
+                    if (dispSrc != source) return@filter false
+                }
+                val rk = labelsObj?.str("requires_api_key") == "true"
+                if (apiKey == "required" && !rk) return@filter false
+                if (apiKey == "none" && rk) return@filter false
+                true
+            }
+            val offset = cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val slice = filtered.drop(offset).take(safeLimit).map { parseItem(it.jsonObject) }
+            val nextCursor = if (offset + slice.size < filtered.size) (offset + slice.size).toString() else null
+            return@withContext Page(items = slice, total = filtered.size, nextCursor = nextCursor)
+        }
+
+        val page = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val queryParams = linkedMapOf(
+            "page" to page.toString(),
+            "pageSize" to safeLimit.toString(),
+            "sortBy" to (if (sort == Sort.PAID) "stars" else sort.api),
+            "order" to "desc",
+        )
+        if (query.isNotBlank()) queryParams["keyword"] = query.trim()
+        if (!category.isNullOrBlank()) queryParams["category"] = category
+        if (source != "all" && source.isNotBlank()) queryParams["source"] = source
+        if (labels.isNotEmpty()) queryParams["labels"] = labels.joinToString(",")
+
+        val root = getJson("/api/skills" + queryString(queryParams))
+        val dataObj = root.obj("data")
+        val itemsArr = dataObj?.get("skills")?.jsonArray ?: jsonEmptyArray()
+        val total = dataObj?.get("total")?.jsonPrimitive?.intOrNull ?: itemsArr.size
+        val items = itemsArr.mapNotNull { (it as? JsonObject)?.let(::parseItem) }
+        val nextCursor = if (page * safeLimit < total && items.isNotEmpty()) (page + 1).toString() else null
+        Page(items = items, total = total, nextCursor = nextCursor)
     }
 
-    suspend fun categories(): List<Category> = withContext(Dispatchers.IO) {
-        val element = trpc("skill.catalogCategories", "{\"json\":{}}")
-        val array = element.jsonObject["categories"]?.jsonArray ?: return@withContext emptyList()
-        array.mapNotNull { raw ->
-            val obj = raw as? JsonObject ?: return@mapNotNull null
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val count = obj["count"]?.jsonPrimitive?.intOrNull ?: 0
-            Category(id = id, count = count)
+    /** 详情：version 为 null 时取最新版；概述内容遵循官网「自定义概述优先，否则剥 frontmatter 的 SKILL.md / README.md」 */
+    suspend fun detail(id: String, version: String? = null): Detail = withContext(Dispatchers.IO) {
+        val (handle, slug) = splitId(id)
+        val params = linkedMapOf<String, String>()
+        if (handle.isNotBlank()) params["namespace"] = handle
+        val detRoot = getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}" + queryString(params))
+        val skillObj = detRoot.obj("skill") ?: JsonObject(emptyMap())
+        val latestVer = detRoot.obj("latestVersion")?.str("version")?.ifBlank { null }
+            ?: skillObj.str("version")
+        val selectedVersion = version?.takeIf { it.isNotBlank() } ?: latestVer
+
+        val nameStr = skillObj.str("displayName").ifBlank { skillObj.str("name") }.ifBlank { slug }
+        val descEn = skillObj.str("description")
+        val descZh = skillObj.str("description_zh")
+        val category = skillObj.str("category")
+        val iconUrl = skillObj.str("iconUrl")
+        val sourceRaw = skillObj.str("source").ifBlank { "community" }
+        val ownerHandle = detRoot.obj("namespace")?.str("handle")?.ifBlank { null } ?: handle
+
+        // 概述正文：有自定义概述且查最新版时先拉自定义概述，失败或无则拉 SKILL.md / README.md
+        val md = runCatching { fetchOverviewMarkdown(handle, slug, selectedVersion, isLatest = version.isNullOrBlank()) }.getOrDefault("")
+
+        Detail(
+            id = if (ownerHandle.isNotBlank()) "$ownerHandle/$slug" else slug,
+            name = Localized(zh = nameStr, en = nameStr),
+            description = Localized(zh = descZh, en = descEn),
+            domain = category,
+            author = detRoot.obj("owner")?.str("displayName")?.ifBlank { skillObj.str("ownerName") } ?: skillObj.str("ownerName"),
+            version = selectedVersion,
+            packageSize = 0,
+            hasPackage = true,
+            downloads = skillObj.get("downloads")?.jsonPrimitive?.intOrNull ?: 0,
+            stars = skillObj.get("stars")?.jsonPrimitive?.intOrNull ?: 0,
+            releaseDate = formatDate(skillObj.get("updated_at")?.jsonPrimitive?.longOrNull ?: 0L),
+            sourceUrl = "",
+            skillMd = md,
+            iconUrl = iconUrl,
+            sourceLabel = sourceLabelFor(sourceRaw, false),
+            requiresApiKey = false,
+            isPaid = false,
+            securityTags = parseSecurityTags(detRoot.obj("securityReports")),
+        )
+    }
+
+    private suspend fun fetchOverviewMarkdown(handle: String, slug: String, version: String, isLatest: Boolean): String {
+        val nsParam = if (handle.isNotBlank()) mapOf("namespace" to handle) else emptyMap()
+        if (isLatest) {
+            runCatching {
+                val ov = getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/overview" + queryString(nsParam))
+                val hasOv = ov.get("hasOverview")?.jsonPrimitive?.let { it.booleanOrNull ?: (it.contentOrNull == "true") } ?: false
+                if (hasOv) {
+                    val direct = ov.str("content")
+                    if (direct.isNotBlank()) return direct
+                    val url = ov.str("url")
+                    if (url.isNotBlank() && url.startsWith("https://")) {
+                        val fetched = executeForString(Request.Builder().url(url).header("User-Agent", "RikkaHub").build())
+                        if (fetched.isNotBlank()) return fetched
+                    }
+                }
+            }
+        }
+        // 与官网一致：根目录优先 skill.md / readme.md / skills.md
+        val fParams = linkedMapOf<String, String>()
+        if (handle.isNotBlank()) fParams["namespace"] = handle
+        if (version.isNotBlank()) fParams["version"] = version
+        val targetPath = runCatching {
+            val filesRoot = getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/files" + queryString(fParams))
+            val paths = filesRoot.get("files")?.jsonArray.orEmpty().mapNotNull {
+                (it as? JsonObject)?.str("path")?.takeIf { p -> p.isNotBlank() }
+            }
+            findDocFile(paths) ?: "SKILL.md"
+        }.getOrDefault("SKILL.md")
+
+        fParams["path"] = targetPath
+        return runCatching {
+            executeForString(Request.Builder().url("$BASE/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/file" + queryString(fParams)).header("User-Agent", "RikkaHub").build())
+        }.getOrDefault("")
+    }
+
+    suspend fun versions(id: String): List<VersionInfo> = withContext(Dispatchers.IO) {
+        val (handle, slug) = splitId(id)
+        val params = if (handle.isNotBlank()) mapOf("namespace" to handle) else emptyMap()
+        val root = getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/versions" + queryString(params))
+        root.get("versions")?.jsonArray.orEmpty().mapNotNull { raw ->
+            val o = raw as? JsonObject ?: return@mapNotNull null
+            val ver = o.str("version")
+            if (ver.isBlank()) return@mapNotNull null
+            VersionInfo(
+                version = ver,
+                createdAt = o.get("createdAt")?.jsonPrimitive?.longOrNull ?: 0L,
+                changelog = o.str("changelog"),
+                securityTags = parseSecurityTags(o.obj("securityReports")),
+            )
         }
     }
 
-    suspend fun detail(id: String): Detail = withContext(Dispatchers.IO) {
-        val input = buildJsonObject {
-            put("json", buildJsonObject { put("id", id) })
+    suspend fun files(id: String, version: String? = null): List<FileEntry> = withContext(Dispatchers.IO) {
+        val (handle, slug) = splitId(id)
+        val params = linkedMapOf<String, String>()
+        if (handle.isNotBlank()) params["namespace"] = handle
+        if (!version.isNullOrBlank()) params["version"] = version
+        val root = getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/files" + queryString(params))
+        root.get("files")?.jsonArray.orEmpty().mapNotNull { raw ->
+            val o = raw as? JsonObject ?: return@mapNotNull null
+            val p = o.str("path")
+            if (p.isBlank()) return@mapNotNull null
+            FileEntry(path = p, size = o.get("size")?.jsonPrimitive?.longOrNull ?: 0L)
         }
-        val element = trpc("skill.getById", input.toString())
-        json.decodeFromJsonElement<Detail>(element)
     }
 
-    /** 下载技能包（zip 字节），限制最大 20MB；[onProgress] 回报已下载/总字节数（未知时 total 为 -1） */
+    suspend fun fileContent(id: String, path: String, version: String? = null): String = withContext(Dispatchers.IO) {
+        val (handle, slug) = splitId(id)
+        val params = linkedMapOf<String, String>("path" to path)
+        if (handle.isNotBlank()) params["namespace"] = handle
+        if (!version.isNullOrBlank()) params["version"] = version
+        executeForString(Request.Builder().url("$BASE/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/file" + queryString(params)).header("User-Agent", "RikkaHub").build())
+    }
+
+    /** 下载指定版本（version 为空为最新版）技能 zip 字节 */
     suspend fun download(
         id: String,
+        version: String? = null,
         onProgress: suspend (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): ByteArray = withContext(Dispatchers.IO) {
-        val url = "$BASE/api/skills/${id}/download"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "RikkaHub")
-            .build()
+        val (handle, slug) = splitId(id)
+        val params = linkedMapOf("slug" to slug)
+        if (handle.isNotBlank()) params["namespace"] = handle
+        if (!version.isNullOrBlank()) params["version"] = version
+        val url = "$BASE/api/v1/download" + queryString(params)
+        val request = Request.Builder().url(url).header("User-Agent", "RikkaHub").build()
         try {
             retryNetwork {
                 val call = downloadClient.newCall(request)
-                // 协程取消（离开页面/取消安装）时立刻中断下载
                 val job = currentCoroutineContext()[Job]
-                val handle = job?.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
+                val handleReg = job?.invokeOnCompletion { cause -> if (cause != null) call.cancel() }
                 try {
                     call.execute().use { response ->
                         if (!response.isSuccessful) throw HttpStatusException(response.code)
@@ -216,7 +381,6 @@ class SkillMarket(client: OkHttpClient) {
                             downloaded += read
                             if (downloaded > MAX_DOWNLOAD_BYTES) error("技能包过大（超过 20MB）")
                             out.write(buffer.readByteArray())
-                            // 每 256KB 才回报一次进度，避免 20MB 的包触发上千次主线程状态更新
                             if (downloaded - lastNotified >= 256L * 1024 || (total > 0 && downloaded >= total)) {
                                 lastNotified = downloaded
                                 onProgress(downloaded, total)
@@ -226,7 +390,7 @@ class SkillMarket(client: OkHttpClient) {
                         out.toByteArray()
                     }
                 } finally {
-                    handle?.dispose()
+                    handleReg?.dispose()
                 }
             }
         } catch (e: CancellationException) {
@@ -237,17 +401,9 @@ class SkillMarket(client: OkHttpClient) {
         }
     }
 
-    private suspend fun trpc(procedure: String, inputJson: String): JsonElement {
-        // 空格按 %20 编码，不依赖服务端把 + 当空格解析
-        val encoded = URLEncoder.encode(inputJson, "UTF-8").replace("+", "%20")
-        val url = "$BASE/api/trpc/$procedure?input=$encoded"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", "RikkaHub")
-            .build()
+    private suspend fun getJson(pathWithQuery: String): JsonObject {
         val body = try {
-            executeForString(request)
+            executeForString(Request.Builder().url("$BASE$pathWithQuery").header("Accept", "application/json").header("User-Agent", "RikkaHub").build())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -259,12 +415,14 @@ class SkillMarket(client: OkHttpClient) {
         } catch (e: Throwable) {
             throw IllegalStateException("响应格式不对")
         }
-        val result = root["result"]?.jsonObject ?: error("响应格式不对")
-        val data = result["data"]?.jsonObject ?: error("响应格式不对")
-        return data["json"] ?: error("响应格式不对")
+        val code = root["code"]?.jsonPrimitive?.intOrNull
+        if (code != null && code != 0) {
+            val msg = root["message"]?.jsonPrimitive?.contentOrNull ?: "请求失败"
+            throw IllegalStateException(msg)
+        }
+        return root
     }
 
-    /** 发 GET 取响应文本；协程取消时立刻 cancel 掉 OkHttp 调用，不占着连接等超时 */
     private suspend fun executeForString(request: Request): String {
         return retryNetwork {
             val call = apiClient.newCall(request)
@@ -275,7 +433,6 @@ class SkillMarket(client: OkHttpClient) {
                         if (cont.isCancelled) return
                         cont.resumeWith(Result.failure(e))
                     }
-
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             response.use { resp ->
@@ -294,7 +451,6 @@ class SkillMarket(client: OkHttpClient) {
         }
     }
 
-    /** 超时/断网/5xx 自动重试一次（间隔 600ms）；取消不重试，4xx 不重试 */
     private suspend fun <T> retryNetwork(block: suspend () -> T): T {
         var last: Throwable? = null
         for (attempt in 0..1) {
@@ -324,6 +480,7 @@ class SkillMarket(client: OkHttpClient) {
         is HttpStatusException -> when (e.code) {
             401, 403 -> "服务拒绝访问（HTTP ${e.code}）"
             404 -> "资源不存在（HTTP 404）"
+            409 -> "存在多个同名技能，请从列表重新选择"
             429 -> "请求过于频繁（HTTP 429），请稍后重试"
             in 500..599 -> "服务暂时不可用（HTTP ${e.code}），请稍后重试"
             else -> "请求失败（HTTP ${e.code}）"
@@ -338,43 +495,130 @@ class SkillMarket(client: OkHttpClient) {
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
     companion object {
-        const val BASE = "https://skills.cherryin.ai"
-        const val ENTERPRISE_TAG = "企业版"
+        const val BASE = "https://api.skillhub.cn"
         private const val MAX_DOWNLOAD_BYTES = 20L * 1024 * 1024
 
-        /** skillhub.cn 上托管的第三方来源（站点会给它「第三方」徽章，其余显示「精选」） */
-        private val SKILLHUB_SOURCE = Regex(
-            "^https://skillhub\\.cn/skills/[a-z0-9_-]+/[a-z0-9_-]+/?$",
-            RegexOption.IGNORE_CASE,
+        /** 写死在 UI 的 13 个分类（key 传给接口 category，label 直接中文展示） */
+        val FIXED_CATEGORIES: List<Pair<String, String>> = listOf(
+            "pay-skill" to "Pay Skill",
+            "office-efficiency" to "办公效率",
+            "content-creation" to "内容创作",
+            "dev-programming" to "开发编程",
+            "data-analysis" to "数据分析",
+            "design-media" to "设计多媒体",
+            "ai-agent" to "AI Agent",
+            "knowledge-management" to "知识管理",
+            "business-ops" to "商业运营",
+            "education" to "教育学习",
+            "professional" to "行业专业",
+            "it-ops-security" to "IT 运维与安全",
+            "life-service" to "生活服务",
         )
 
-        /** 站点前端的分类中文名（先查专属映射，再查通用 domain 表） */
-        private val CATEGORY_ZH = mapOf(
-            "Productivity" to "办公效率",
-            "Developer Tools" to "开发编程",
-            "Data & Analytics" to "数据分析",
-            "Design" to "设计多媒体",
-            "Documentation" to "知识管理与文档",
-        )
+        private val CAT_LABEL_MAP = FIXED_CATEGORIES.toMap()
 
-        private val DOMAIN_ZH = mapOf(
-            "AI & Agents" to "AI 与智能体",
-            "Product & Planning" to "产品与规划",
-            "Web Development" to "Web 开发",
-            "Communication" to "通讯协作",
-            "Automation" to "自动化",
-            "Other" to "其他",
-            "Internal" to "内部测试",
-        )
+        fun categoryLabel(id: String): String = CAT_LABEL_MAP[id] ?: id
 
-        /** 分类 / domain 的中文显示名：skillhub: 前缀直接取后面的中文，其余查站点映射 */
-        fun categoryLabel(id: String): String {
-            if (id.startsWith("skillhub:")) {
-                return id.removePrefix("skillhub:").ifBlank { id }
-            }
-            return CATEGORY_ZH[id] ?: DOMAIN_ZH[id] ?: id
+        fun domainLabel(domain: String): String {
+            if (domain.isBlank()) return domain
+            return CAT_LABEL_MAP[domain] ?: domain
         }
 
-        fun domainLabel(domain: String): String = categoryLabel(domain)
+        internal fun stripFrontmatter(text: String): String =
+            text.replace(Regex("^\\s*---\\s*\\n[\\s\\S]*?\\n---\\s*\\n?"), "").trimStart()
+
+        internal fun findDocFile(paths: List<String>): String? {
+            val priorities = listOf("skill.md", "readme.md", "skills.md")
+            for (target in priorities) {
+                val hit = paths.firstOrNull { !it.contains("/") && it.lowercase() == target }
+                if (hit != null) return hit
+            }
+            return null
+        }
+
+        internal fun splitId(id: String): Pair<String, String> {
+            val idx = id.lastIndexOf('/')
+            return if (idx > 0 && idx < id.length - 1) {
+                id.substring(0, idx) to id.substring(idx + 1)
+            } else {
+                "" to id
+            }
+        }
+
+        internal fun sourceLabelFor(source: String, claimed: Boolean): String = when (source) {
+            "clawhub" -> if (claimed) "ClawHub · 已认领" else "ClawHub"
+            else -> "SkillHub"
+        }
+
+        internal fun isPaidLabels(labels: JsonObject?): Boolean {
+            if (labels == null) return false
+            val pt = labels.str("pricing_type")
+            if (pt == "paid" || pt == "alipay") return true
+            if (labels.str("billingType") == "per_call" || labels.str("model") == "pay_per_call") return true
+            return false
+        }
+
+        internal fun formatDate(ms: Long): String {
+            if (ms <= 0L) return ""
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply { timeZone = TimeZone.getTimeZone("UTC") }
+            return sdf.format(Date(ms))
+        }
+
+        private fun queryString(params: Map<String, String>): String {
+            if (params.isEmpty()) return ""
+            return params.entries.joinToString("&", prefix = "?") { (k, v) ->
+                "${URLEncoder.encode(k, "UTF-8").replace("+", "%20")}=${URLEncoder.encode(v, "UTF-8").replace("+", "%20")}"
+            }
+        }
     }
+
+    private fun parseItem(o: JsonObject): Item {
+        val slug = o.str("slug")
+        val handle = o.namespaceHandle()
+        val nameStr = o.str("name").ifBlank { slug }
+        val descEn = o.str("description")
+        val descZh = o.str("description_zh")
+        val labelsObj = o.obj("labels")
+        val sourceRaw = o.str("source")
+        val claimed = o.str("claim_state") == "claimed"
+        val updated = o.get("updated_at")?.jsonPrimitive?.longOrNull ?: 0L
+        return Item(
+            id = if (handle.isNotBlank()) "$handle/$slug" else slug,
+            slug = slug,
+            handle = handle,
+            iconUrl = o.str("iconUrl"),
+            name = Localized(zh = nameStr, en = nameStr),
+            description = Localized(zh = descZh, en = descEn),
+            domain = o.str("category"),
+            author = o.str("ownerName").ifBlank { handle },
+            version = o.str("version"),
+            downloads = o.get("downloads")?.jsonPrimitive?.intOrNull ?: 0,
+            stars = o.get("stars")?.jsonPrimitive?.intOrNull ?: 0,
+            releaseDate = formatDate(updated),
+            sourceLabel = sourceLabelFor(sourceRaw, claimed),
+            requiresApiKey = labelsObj?.str("requires_api_key") == "true",
+            isPaid = isPaidLabels(labelsObj),
+            hasPackage = true,
+        )
+    }
+
+    private fun parseSecurityTags(reports: JsonObject?): List<SecurityTag> {
+        if (reports == null) return emptyList()
+        val out = ArrayList<SecurityTag>()
+        reports["keen"]?.let { el -> (el as? JsonObject)?.let { addSecurityTag(out, "Keen", it) } }
+        reports["sanbu"]?.let { el -> (el as? JsonObject)?.let { addSecurityTag(out, "Sanbu", it) } }
+        return out
+    }
+
+    private fun addSecurityTag(out: ArrayList<SecurityTag>, engine: String, obj: JsonObject) {
+        val text = obj.str("statusText")
+        if (text.isNotBlank()) out.add(SecurityTag(status = obj.str("status"), label = text))
+    }
+
 }
+
+private fun jsonEmptyArray() = kotlinx.serialization.json.JsonArray(emptyList())
+private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+private fun JsonObject.jsonObjectOrNull(key: String): JsonObject? = this[key] as? JsonObject
+private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
+private fun JsonObject.namespaceHandle(): String = this.obj("namespace")?.str("handle")?.ifBlank { null } ?: ""
