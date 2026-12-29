@@ -2,6 +2,8 @@ package me.rerere.rikkahub.ui.pages.setting
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -34,7 +36,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -45,9 +46,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,19 +58,22 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import java.io.File
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,10 +90,17 @@ import me.rerere.rikkahub.ui.components.richtext.MaterialMarkdown
 import me.rerere.rikkahub.ui.theme.CustomColors
 import org.koin.compose.koinInject
 
+/** 详情弹窗固定行高（写死保证从打开第一帧到切换任何 tab / 安装完成高度都不跳动） */
+private val SHEET_HEADER_H = 46.dp
+private val SHEET_BADGE_H = 26.dp
+private val SHEET_TAB_H = 40.dp
+private val SHEET_CONTENT_H = 340.dp
+private val SHEET_PROGRESS_H = 26.dp
+private val SHEET_FOOTER_H = 58.dp
+
 /**
- * 技能市场（腾讯 SkillHub）：保留原 App 左右滑动两页（市场 / 已安装）与顶部圆点指示。
- * 市场页：固定搜索框 + 2×2 筛选（发布来源 / 场景分类 / 排序方式 / API Key），下拉用原地浮层菜单不弹窗。
- * 详情：当前页 BottomSheet 内切「概述 / 文件 / 版本历史」三个 tab，支持查看并安装指定历史版本，全程不跳转。
+ * 技能市场（腾讯 SkillHub）：保留左右滑动两页（市场 / 安装）与小圆点。
+ * 顶栏固定 TopAppBar 不随滚动折叠；列表滑到底自动加载；详情与已安装预览复用同一个固定高度弹窗组件。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -97,8 +108,8 @@ fun SettingExpertMarketPage() {
     val market: SkillMarket = koinInject()
     val skillManager: SkillManager = koinInject()
     val scope = rememberCoroutineScope()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val listState = rememberLazyListState()
 
     var query by remember { mutableStateOf("") }
     var source by remember { mutableStateOf("all") }
@@ -114,13 +125,13 @@ fun SettingExpertMarketPage() {
     var error by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
+    var searchGen by remember { mutableStateOf(0) }
 
     var detailItem by remember { mutableStateOf<SkillMarket.Item?>(null) }
     var detail by remember { mutableStateOf<SkillMarket.Detail?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
     var detailRequest by remember { mutableStateOf(0) }
     var detailJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var searchGen by remember { mutableStateOf(0) }
 
     var busyId by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -159,19 +170,18 @@ fun SettingExpertMarketPage() {
                 apiKey = apiKeyFilter,
                 limit = 24,
             )
-            if (!isActive) return@LaunchedEffect
-            if (gen != searchGen) return@LaunchedEffect
+            if (!isActive || gen != searchGen) return@LaunchedEffect
             marketItems = page.items.distinctBy { it.id }
             total = page.total
             nextCursor = page.nextCursor
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (!isActive) return@LaunchedEffect
+            if (!isActive || gen != searchGen) return@LaunchedEffect
             if (refreshing) message = "刷新失败：${e.message ?: "未知错误"}"
             else error = e.message ?: "加载失败"
         } finally {
-            if (isActive) {
+            if (isActive && gen == searchGen) {
                 loading = false
                 if (refreshing) isRefreshing = false
             }
@@ -180,7 +190,7 @@ fun SettingExpertMarketPage() {
 
     fun loadMore() {
         val cursor = nextCursor ?: return
-        if (loadingMore) return
+        if (loadingMore || loading) return
         val gen = searchGen
         loadingMore = true
         scope.launch {
@@ -200,10 +210,22 @@ fun SettingExpertMarketPage() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                message = "加载更多失败：${e.message ?: "未知错误"}"
+                if (gen == searchGen) message = "加载失败：${e.message ?: "未知错误"}"
             } finally {
                 loadingMore = false
             }
+        }
+    }
+
+    // 滑到底部自动加载下一页（无加载更多按钮）
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearEnd = info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 3
+            Triple(nearEnd, nextCursor, loadingMore || loading)
+        }.distinctUntilChanged().collect { (nearEnd, cursor, busy) ->
+            if (nearEnd && cursor != null && !busy) loadMore()
         }
     }
 
@@ -228,13 +250,13 @@ fun SettingExpertMarketPage() {
         }
     }
 
-    fun startInstall(item: SkillMarket.Item, version: String?, onDone: (Boolean, String) -> Unit) {
+    fun startInstall(item: SkillMarket.Item, version: String?) {
         if (busyId != null) return
         busyId = item.id
         downloadFraction = 0f
         installStage = "下载中…"
         scope.launch {
-            val result = runCatching {
+            try {
                 val bytes = market.download(item.id, version = version) { loaded, totalBytes ->
                     withContext(Dispatchers.Main) {
                         downloadFraction = if (totalBytes > 0) (loaded.toFloat() / totalBytes).coerceIn(0f, 1f) else null
@@ -251,15 +273,14 @@ fun SettingExpertMarketPage() {
                         name = item.name.text(),
                         description = item.description.text(),
                         domain = item.domain,
+                        version = version.orEmpty(),
                     ),
                 ).getOrThrow()
-            }
-            try {
-                result.fold(
-                    onSuccess = { },
-                    onFailure = { e -> if (e !is CancellationException) message = "安装失败：${e.message ?: "未知错误"}" },
-                )
-                onDone(result.isSuccess, result.exceptionOrNull()?.message.orEmpty())
+                // 安装成功静默：不弹顶部横幅，按钮原地变为「卸载」
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                message = "安装失败：${e.message ?: "未知错误"}"
             } finally {
                 busyId = null
                 installStage = null
@@ -288,29 +309,23 @@ fun SettingExpertMarketPage() {
 
     Scaffold(
         topBar = {
-            LargeFlexibleTopAppBar(
+            TopAppBar(
                 title = { Text("技能市场") },
                 navigationIcon = { BackButton() },
-                scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
             )
         },
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = Modifier.fillMaxSize(),
         containerColor = CustomColors.topBarColors.containerColor,
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding(),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding(),
         ) {
             message?.let { text ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -322,7 +337,6 @@ fun SettingExpertMarketPage() {
                 }
             }
 
-            // 顶部两个小圆点，只指示当前页不可点
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.Center,
@@ -344,7 +358,6 @@ fun SettingExpertMarketPage() {
 
             HorizontalPager(state = pagerState, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
                 if (page == 0) {
-                    // 第 1 页：市场（固定搜索框 + 2×2 筛选 + 列表）
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -372,7 +385,6 @@ fun SettingExpertMarketPage() {
                             ),
                         )
 
-                        // 2×2 下拉网格：方案 B，点开是 DropdownMenu 原地浮层菜单（不弹窗）
                         val catLabel = category?.let { SkillMarket.categoryLabel(it) } ?: "全部分类"
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterMenuButton(
@@ -436,6 +448,7 @@ fun SettingExpertMarketPage() {
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         ) {
                             LazyColumn(
+                                state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(bottom = 24.dp),
@@ -465,14 +478,10 @@ fun SettingExpertMarketPage() {
                                         onClick = { openDetail(item) },
                                     )
                                 }
-                                if (nextCursor != null && error == null) {
-                                    item(key = "state:more") {
-                                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                            if (loadingMore) {
-                                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                            } else {
-                                                OutlinedButton(onClick = { loadMore() }) { Text("加载更多") }
-                                            }
+                                if (loadingMore) {
+                                    item(key = "state:loadingMore") {
+                                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(modifier = Modifier.size(22.dp))
                                         }
                                     }
                                 }
@@ -480,7 +489,6 @@ fun SettingExpertMarketPage() {
                         }
                     }
                 } else {
-                    // 第 2 页：已安装（保留原功能）
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -513,22 +521,41 @@ fun SettingExpertMarketPage() {
         }
     }
 
-    // 详情 BottomSheet：概述 / 文件 / 版本历史 三 tab 内部切换，不跳转
+    // 市场详情弹窗（复用统一固定高度弹窗组件）
     detailItem?.let { item ->
+        val isInstalled = item.id in installedIds
+        val metaAuthor = detail?.author ?: item.author
         SkillDetailSheet(
-            item = item,
-            detail = detail,
-            loading = detailLoading,
-            market = market,
-            installedIds = installedIds,
-            installedNameByMarketId = installedNameByMarketId,
+            title = item.name.text().ifBlank { item.id },
+            subtitle = metaAuthor,
+            iconUrl = detail?.iconUrl ?: item.iconUrl,
+            description = detail?.description?.text() ?: item.description.text(),
+            statsText = "★ ${detail?.stars ?: item.stars}   ⬇ ${detail?.downloads ?: item.downloads}",
+            badges = buildList {
+                add((detail?.domain ?: item.domain).let { SkillMarket.categoryLabel(it) } to MaterialTheme.colorScheme.outline)
+                add((item.sourceLabel.ifBlank { "SkillHub" }) to MaterialTheme.colorScheme.secondary)
+                if (item.requiresApiKey) add("需配置 API Key" to MaterialTheme.colorScheme.tertiary)
+                if (item.isPaid) add("Pay Skill" to MaterialTheme.colorScheme.primary)
+            },
+            initialVersion = detail?.version ?: item.version,
+            initialReady = detail != null,
+            initialOverview = detail?.skillMd.orEmpty(),
+            overviewLoading = detailLoading,
+            isInstalled = isInstalled,
             installBusy = busyId == item.id,
-            busyAny = busyId != null,
             installStage = installStage,
             downloadFraction = downloadFraction,
-            onInstall = { version, onDone -> startInstall(item, version, onDone) },
-            onUninstall = { marketId ->
-                installedNameByMarketId[marketId]?.let { name -> uninstallByName(name, item.name.text()) }
+            loadOverview = { ver -> market.detail(item.id, version = ver.ifBlank { null }).skillMd },
+            loadVersions = { runCatching { market.versions(item.id) }.getOrDefault(emptyList()) },
+            loadFiles = { ver -> market.files(item.id, version = ver.ifBlank { null }) },
+            loadFileContent = { path, ver -> market.fileContent(item.id, path, version = ver.ifBlank { null }) },
+            onPrimaryAction = { ver ->
+                if (isInstalled) {
+                    val localName = installedNameByMarketId[item.id]
+                    if (!localName.isNullOrBlank()) uninstallByName(localName, item.name.text())
+                } else {
+                    startInstall(item, ver)
+                }
             },
             onDismiss = {
                 detailJob?.cancel()
@@ -540,54 +567,89 @@ fun SettingExpertMarketPage() {
         )
     }
 
-    // 已安装技能本地预览
+    // 已安装技能弹窗：复用同一个弹窗组件，只显示卸载、固定展开大小
     previewInstalled?.let { info ->
-        var skillMd by remember(info.name) { mutableStateOf("") }
+        var localVersion by remember(info.name) { mutableStateOf("") }
+        var localIcon by remember(info.name) { mutableStateOf("") }
         LaunchedEffect(info.name) {
-            skillMd = withContext(Dispatchers.IO) { skillManager.readExpertSkillMd(info.name) }
-        }
-        ModalBottomSheet(
-            onDismissRequest = { previewInstalled = null },
-            sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).navigationBarsPadding().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val busy = busyId == "skill:${info.name}"
-                Text(text = info.displayName, style = MaterialTheme.typography.titleLarge)
-                if (info.domain.isNotBlank()) {
-                    BadgeText(SkillMarket.domainLabel(info.domain), MaterialTheme.colorScheme.outline)
-                }
-                if (info.description.isNotBlank()) {
-                    Text(text = info.description, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                ) {
-                    Column(
-                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(12.dp),
-                    ) {
-                        MaterialMarkdown(
-                            content = SkillMarket.stripFrontmatter(skillMd).ifBlank { "（没有 SKILL.md 内容）" },
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(enabled = busyId == null, onClick = { uninstallByName(info.name, info.displayName) { ok -> if (ok) previewInstalled = null } }) {
-                        Text(if (busy) "卸载中…" else "卸载")
-                    }
-                    TextButton(onClick = { previewInstalled = null }) { Text("关闭") }
-                }
+            val meta: ExpertSkillMarketMeta? = withContext(Dispatchers.IO) { skillManager.readExpertSkillMarketMeta(info.name) }
+            val md = withContext(Dispatchers.IO) { skillManager.readExpertSkillMd(info.name) }
+            localVersion = meta?.version?.takeIf { it.isNotBlank() }
+                ?: extractFrontmatterVersion(md).ifBlank { "本地" }
+            val mid = info.marketId
+            if (!mid.isNullOrBlank()) {
+                localIcon = runCatching { market.detail(mid).iconUrl }.getOrDefault("")
             }
         }
+        val mid = info.marketId
+        SkillDetailSheet(
+            title = info.displayName,
+            subtitle = info.name,
+            iconUrl = localIcon,
+            description = info.description,
+            statsText = if (localVersion.isNotBlank()) "已安装版本 v$localVersion" else "",
+            badges = buildList {
+                if (info.domain.isNotBlank()) add(SkillMarket.domainLabel(info.domain) to MaterialTheme.colorScheme.outline)
+                add("已安装" to MaterialTheme.colorScheme.primary)
+            },
+            initialVersion = localVersion.ifBlank { "本地" },
+            initialReady = true,
+            initialOverview = null, // 由 loadOverview 从本地 SKILL.md 读取
+            overviewLoading = false,
+            isInstalled = true,
+            installBusy = busyId == "skill:${info.name}",
+            installStage = if (busyId == "skill:${info.name}") "卸载中…" else null,
+            downloadFraction = null,
+            loadOverview = { ver ->
+                if (ver == localVersion || ver == "本地" || mid.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) { skillManager.readExpertSkillMd(info.name) }
+                } else {
+                    runCatching { market.detail(mid, version = ver).skillMd }.getOrDefault("")
+                }
+            },
+            loadVersions = { if (!mid.isNullOrBlank()) runCatching { market.versions(mid) }.getOrDefault(emptyList()) else emptyList() },
+            loadFiles = { _ ->
+                withContext(Dispatchers.IO) { listLocalSkillFiles(skillManager, info.name) }
+            },
+            loadFileContent = { path, _ ->
+                withContext(Dispatchers.IO) { readLocalSkillText(skillManager, info.name, path) }
+            },
+            onPrimaryAction = { _ ->
+                uninstallByName(info.name, info.displayName) { ok -> if (ok) previewInstalled = null }
+            },
+            onDismiss = { previewInstalled = null },
+        )
     }
 }
 
-/** 页面内浮层下拉按钮（Material 3 主题色 DropdownMenu，非弹窗） */
+private fun extractFrontmatterVersion(md: String): String {
+    val head = md.take(2000)
+    val m = Regex("(?m)^version:\\s*['\"]?([^'\"\\r\\n]+)").find(head) ?: return ""
+    return m.groupValues[1].trim()
+}
+
+private fun listLocalSkillFiles(skillManager: SkillManager, name: String): List<SkillMarket.FileEntry> {
+    return runCatching {
+        val root = skillManager.getExpertSkillsDir().resolve(name).canonicalFile
+        if (!root.isDirectory) return@runCatching emptyList()
+        val prefix = root.path + File.separator
+        root.walkTopDown().filter { f ->
+            f.isFile && f.canonicalFile.path.startsWith(prefix) &&
+                f.name != ".market.json" && !f.name.startsWith(".") && f.name != "DS_Store"
+        }.map { f ->
+            SkillMarket.FileEntry(path = f.canonicalFile.relativeTo(root).path.replace(File.separatorChar, '/'), size = f.length())
+        }.sortedBy { it.path }.toList()
+    }.getOrDefault(emptyList())
+}
+
+private fun readLocalSkillText(skillManager: SkillManager, name: String, path: String): String {
+    if (path == ".market.json") return "元数据文件不展示"
+    val bytes = skillManager.readExpertSkillFileBytes(name, path) ?: return "（无法读取该文件）"
+    if (bytes.size > 512 * 1024) return "（文件较大，请在本地编辑器查看）"
+    if (bytes.any { it == 0.toByte() }) return "（二进制文件不支持文本预览）"
+    return String(bytes, StandardCharsets.UTF_8)
+}
+
 @Composable
 private fun FilterMenuButton(
     label: String,
@@ -621,10 +683,7 @@ private fun FilterMenuButton(
                 Text("▾", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             content { expanded = false }
         }
     }
@@ -649,77 +708,75 @@ private fun MarketMenuItem(label: String, selected: Boolean, onClick: () -> Unit
     )
 }
 
+/**
+ * 市场详情与已安装详情共用的弹窗：子区域高度全部写死，任意切换 tab / 加载 / 安装完成都不变高。
+ * 底部只有一个主按钮：未安装显示「安装 vX」，已安装显示「卸载」，无「关闭」按钮（下滑或点遮罩关闭）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SkillDetailSheet(
-    item: SkillMarket.Item,
-    detail: SkillMarket.Detail?,
-    loading: Boolean,
-    market: SkillMarket,
-    installedIds: Set<String>,
-    installedNameByMarketId: Map<String, String>,
+    title: String,
+    subtitle: String,
+    iconUrl: String,
+    description: String,
+    statsText: String,
+    badges: List<Pair<String, Color>>,
+    initialVersion: String,
+    initialReady: Boolean,
+    initialOverview: String?,
+    overviewLoading: Boolean,
+    isInstalled: Boolean,
     installBusy: Boolean,
-    busyAny: Boolean,
     installStage: String?,
     downloadFraction: Float?,
-    onInstall: (version: String?, onDone: (Boolean, String) -> Unit) -> Unit,
-    onUninstall: (String) -> Unit,
+    loadOverview: suspend (version: String) -> String,
+    loadVersions: suspend () -> List<SkillMarket.VersionInfo>,
+    loadFiles: suspend (version: String) -> List<SkillMarket.FileEntry>,
+    loadFileContent: suspend (path: String, version: String) -> String,
+    onPrimaryAction: (version: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var tab by remember(item.id) { mutableStateOf("overview") }
-    val latestVersion = detail?.version ?: item.version
-    var selectedVersion by remember(item.id) { mutableStateOf(item.version) }
+    var tab by remember { mutableStateOf("overview") }
+    var selectedVersion by remember(initialVersion) { mutableStateOf(initialVersion) }
+    var overviewMd by remember { mutableStateOf(initialOverview.orEmpty()) }
+    var ovLoading by remember { mutableStateOf(!initialReady || overviewLoading) }
 
-    // 概述正文：最新版直接用 detail.skillMd；选历史版本时单独拉取
-    var overviewMd by remember(item.id) { mutableStateOf(detail?.skillMd.orEmpty()) }
-    var overviewLoading by remember(item.id) { mutableStateOf(true) }
-    LaunchedEffect(detail?.skillMd, selectedVersion, latestVersion, loading) {
-        if (selectedVersion == latestVersion || selectedVersion.isBlank()) {
-            overviewMd = detail?.skillMd.orEmpty()
-            overviewLoading = loading
-        } else {
-            overviewLoading = true
-            try {
-                overviewMd = market.detail(item.id, version = selectedVersion).skillMd
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                overviewMd = ""
-            } finally {
-                overviewLoading = false
-            }
+    // 概述统一加载逻辑（合并一个 Effect，避免多个 Effect 互相覆盖）：
+    // 最新版有预载文本则直接用；选历史版本或本地模式则调用 loadOverview 拉取。
+    LaunchedEffect(selectedVersion, initialOverview, initialVersion, initialReady) {
+        if (initialOverview != null && (selectedVersion == initialVersion || selectedVersion.isBlank())) {
+            overviewMd = initialOverview
+            ovLoading = !initialReady
+            return@LaunchedEffect
+        }
+        if (!initialReady && selectedVersion == initialVersion) {
+            ovLoading = true
+            return@LaunchedEffect
+        }
+        ovLoading = true
+        try {
+            overviewMd = loadOverview(selectedVersion)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            overviewMd = ""
+        } finally {
+            ovLoading = false
         }
     }
 
-    // 版本列表按需加载一次
-    var versions by remember(item.id) { mutableStateOf<List<SkillMarket.VersionInfo>>(emptyList()) }
-    var versionsLoaded by remember(item.id) { mutableStateOf(false) }
-    LaunchedEffect(item.id, tab == "versions") {
-        if (tab == "versions" && !versionsLoaded) {
-            try {
-                versions = market.versions(item.id)
-                versionsLoaded = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                versions = emptyList()
-            }
-        }
+    var versions by remember { mutableStateOf<List<SkillMarket.VersionInfo>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        versions = runCatching { loadVersions() }.getOrDefault(emptyList())
     }
 
-    // 文件列表与文件内容
-    var filesList by remember(item.id, selectedVersion) { mutableStateOf<List<SkillMarket.FileEntry>>(emptyList()) }
-    var filesLoading by remember(item.id, selectedVersion) { mutableStateOf(false) }
-    var openFilePath by remember(item.id, selectedVersion) { mutableStateOf<String?>(null) }
-    var openFileContent by remember(item.id, selectedVersion) { mutableStateOf("") }
-    var fileContentLoading by remember(item.id, selectedVersion) { mutableStateOf(false) }
-
-    var filesLoaded by remember(item.id, selectedVersion) { mutableStateOf(false) }
-    LaunchedEffect(item.id, selectedVersion, tab == "files") {
-        if (tab == "files" && !filesLoaded) {
+    var filesList by remember(selectedVersion) { mutableStateOf<List<SkillMarket.FileEntry>>(emptyList()) }
+    var filesLoading by remember(selectedVersion) { mutableStateOf(false) }
+    LaunchedEffect(selectedVersion, tab) {
+        if (tab == "files") {
             filesLoading = true
             try {
-                filesList = market.files(item.id, version = selectedVersion)
-                filesLoaded = true
+                filesList = loadFiles(selectedVersion)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -729,12 +786,16 @@ private fun SkillDetailSheet(
             }
         }
     }
-    LaunchedEffect(item.id, selectedVersion, openFilePath) {
+
+    var openFilePath by remember(selectedVersion) { mutableStateOf<String?>(null) }
+    var openFileContent by remember(selectedVersion) { mutableStateOf("") }
+    var fileContentLoading by remember(selectedVersion) { mutableStateOf(false) }
+    LaunchedEffect(openFilePath, selectedVersion) {
         val p = openFilePath
         if (p != null) {
             fileContentLoading = true
             try {
-                openFileContent = market.fileContent(item.id, p, version = selectedVersion)
+                openFileContent = loadFileContent(p, selectedVersion)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -742,60 +803,56 @@ private fun SkillDetailSheet(
             } finally {
                 fileContentLoading = false
             }
-        } else {
-            openFileContent = ""
-            fileContentLoading = false
         }
     }
 
-    val verList = if (versions.isNotEmpty()) versions else emptyList()
-    val currentVerForSecurity = verList.firstOrNull { it.version == selectedVersion }?.securityTags
-    val securityTags = if (!currentVerForSecurity.isNullOrEmpty()) currentVerForSecurity else (detail?.securityTags ?: emptyList())
-    val installed = item.id in installedIds
-    val categoryLabel = (detail?.domain ?: item.domain).let { SkillMarket.categoryLabel(it) }
+    val latestVer = versions.firstOrNull()?.version ?: initialVersion
+    val curSecTags = versions.firstOrNull { it.version == selectedVersion }?.securityTags.orEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // 头部：图标 + 名称 + 元信息
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SkillIcon(iconUrl = detail?.iconUrl ?: item.iconUrl, name = item.name.text())
+            // 1. 头部固定高度 46dp
+            Row(
+                modifier = Modifier.fillMaxWidth().height(SHEET_HEADER_H),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SkillIcon(iconUrl = iconUrl, name = title)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.name.text().ifBlank { item.id },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(text = title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = buildString {
-                        if (item.author.isNotBlank()) append(item.author).append(" · ")
-                        append("v${selectedVersion.ifBlank { item.version }}")
-                        if (latestVersion.isNotBlank() && selectedVersion == latestVersion) append("（最新）")
+                        if (subtitle.isNotBlank()) append(subtitle).append(" · ")
+                        append("v$selectedVersion")
+                        if (selectedVersion == latestVer && latestVer != "本地") append("（最新）")
                     }
-                    Text(text = sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(text = sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            // 徽章行（App 主题色小胶囊）
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (categoryLabel.isNotBlank()) BadgeText(categoryLabel, MaterialTheme.colorScheme.outline)
-                BadgeText(detail?.sourceLabel?.ifBlank { item.sourceLabel } ?: item.sourceLabel.ifBlank { "SkillHub" }, MaterialTheme.colorScheme.secondary)
-                if (item.requiresApiKey) BadgeText("需配置 API Key", MaterialTheme.colorScheme.tertiary)
-                if (item.isPaid) BadgeText("Pay Skill", MaterialTheme.colorScheme.primary)
-                if (installed) BadgeText("已安装", MaterialTheme.colorScheme.primary)
+            // 2. 徽章行固定高度 26dp（单行横滑不换行，防止换行撑高）
+            Row(
+                modifier = Modifier.fillMaxWidth().height(SHEET_BADGE_H).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                badges.filter { it.first.isNotBlank() }.forEach { (text, color) -> BadgeText(text, color) }
             }
 
-            // tab 栏：概述 / 文件 / 版本历史（下划线指示，跟主题色走）
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            // 3. Tab 栏固定高度 40dp（自定义点击行，不受按钮最小高度约束）
+            Row(modifier = Modifier.fillMaxWidth().height(SHEET_TAB_H), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 listOf("overview" to "概述", "files" to "文件", "versions" to "版本历史").forEach { (key, label) ->
                     val active = tab == key
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        TextButton(onClick = { tab = key }, contentPadding = PaddingValues(0.dp)) {
+                    Column(
+                        modifier = Modifier.height(SHEET_TAB_H).clickable { tab = key },
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.titleSmall,
@@ -804,49 +861,40 @@ private fun SkillDetailSheet(
                             )
                         }
                         Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(2.dp)
+                            modifier = Modifier.width(32.dp).height(2.dp)
                                 .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent),
                         )
                     }
                 }
             }
 
-            // 内容区：统一一个滚动容器，三个 tab 切换无嵌套滚动冲突
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .heightIn(max = 400.dp),
-            ) {
+            // 4. 内容区固定高度 340dp：三个 tab 共用这一个高度，绝不跳动
+            Box(modifier = Modifier.fillMaxWidth().height(SHEET_CONTENT_H)) {
                 when (tab) {
                     "overview" -> {
-                        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                            if ((detail?.description?.text() ?: item.description.text()).isNotBlank()) {
-                                Text(
-                                    text = detail?.description?.text() ?: item.description.text(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "★ ${detail?.stars ?: item.stars}   ⬇ ${detail?.downloads ?: item.downloads}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.outline,
-                                )
-                                if (securityTags.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    SecurityTagsRow(securityTags)
+                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            if (description.isNotBlank()) {
+                                Text(text = description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+                            if (statsText.isNotBlank()) {
+                                Text(text = statsText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                            }
+                            if (curSecTags.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    curSecTags.forEach { t -> SecurityTagLabel(t) }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            when {
-                                loading || overviewLoading -> Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            if (ovLoading) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(26.dp))
                                 }
-                                overviewMd.isBlank() -> Text("（暂无概述内容）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                else -> MaterialMarkdown(
+                            } else if (overviewMd.isBlank()) {
+                                Text("（暂无概述内容）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                MaterialMarkdown(
                                     content = SkillMarket.stripFrontmatter(overviewMd),
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
@@ -855,9 +903,9 @@ private fun SkillDetailSheet(
                     }
 
                     "files" -> {
-                        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                             if (filesLoading) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
                                 }
                             } else if (filesList.isEmpty()) {
@@ -868,12 +916,12 @@ private fun SkillDetailSheet(
                                 filesList.forEach { f ->
                                     val isOpen = openFilePath == f.path
                                     Surface(
-                                        onClick = { openFilePath = if (isOpen) null else f.path; if (!isOpen) fileContentLoading = true },
+                                        onClick = { openFilePath = if (isOpen) null else f.path },
                                         color = if (isOpen) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = (if (isOpen) "▾ " else "▸ ") + f.path.substringAfterLast('/'),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -886,7 +934,7 @@ private fun SkillDetailSheet(
                                                 Text(text = dirPart, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1)
                                             }
                                             if (f.size > 0) {
-                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
                                                     text = if (f.size >= 1024) "${"%.1f".format(f.size / 1024f)}KB" else "${f.size}B",
                                                     style = MaterialTheme.typography.labelSmall,
@@ -899,7 +947,7 @@ private fun SkillDetailSheet(
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                                             shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp, horizontal = 4.dp),
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                         ) {
                                             if (fileContentLoading) {
                                                 Box(modifier = Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
@@ -910,7 +958,7 @@ private fun SkillDetailSheet(
                                                     text = openFileContent,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontFamily = FontFamily.Monospace,
-                                                    modifier = Modifier.padding(10.dp),
+                                                    modifier = Modifier.padding(8.dp),
                                                 )
                                             }
                                         }
@@ -921,15 +969,15 @@ private fun SkillDetailSheet(
                     }
 
                     else -> {
-                        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (!versionsLoaded) {
-                                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                }
-                            } else if (verList.isEmpty()) {
-                                Text("（该技能暂无历史版本列表，当前版本 v$selectedVersion）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (versions.isEmpty()) {
+                                Text(
+                                    text = "当前版本 v$selectedVersion（无更多历史版本记录）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             } else {
-                                verList.forEachIndexed { idx, v ->
+                                versions.forEachIndexed { idx, v ->
                                     val sel = v.version == selectedVersion
                                     Surface(
                                         onClick = {
@@ -949,16 +997,16 @@ private fun SkillDetailSheet(
                                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
                                                     modifier = Modifier.weight(1f),
                                                 )
-                                                Text(
-                                                    text = SkillMarket.formatDate(v.createdAt),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                )
+                                                Text(text = SkillMarket.formatDate(v.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                                             }
                                             if (v.changelog.isNotBlank()) {
-                                                Text(text = v.changelog, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                Text(text = v.changelog, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                             }
-                                            if (v.securityTags.isNotEmpty()) SecurityTagsRow(v.securityTags)
+                                            if (v.securityTags.isNotEmpty()) {
+                                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    v.securityTags.forEach { t -> SecurityTagLabel(t) }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -968,33 +1016,37 @@ private fun SkillDetailSheet(
                 }
             }
 
-            // 底部固定按钮：当前选中版本的安装与卸载
-            if (installBusy && installStage != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (downloadFraction != null) {
-                        CircularProgressIndicator(progress = { downloadFraction.coerceIn(0f, 1f) }, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            // 5. 安装进度区固定高度 26dp（未安装也占位，防高度跳变）
+            Box(modifier = Modifier.fillMaxWidth().height(SHEET_PROGRESS_H), contentAlignment = Alignment.CenterStart) {
+                if (installBusy && installStage != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (downloadFraction != null) {
+                            CircularProgressIndicator(progress = { downloadFraction.coerceIn(0f, 1f) }, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                        Text(text = installStage ?: "", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(text = installStage ?: "安装中…", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (installed) {
-                    OutlinedButton(enabled = !busyAny, onClick = { onUninstall(item.id) }) { Text("卸载") }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("关闭") }
-                Button(
-                    enabled = !busyAny && selectedVersion.isNotBlank(),
-                    onClick = { onInstall(selectedVersion) { _, _ -> } },
-                ) {
-                    Icon(HugeIcons.Download01, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(text = "  安装 v${selectedVersion.ifBlank { item.version }}")
+
+            // 6. 底部按钮区：只有一个按钮（未安装=安装 vX；已安装=卸载），无关闭按钮
+            Box(modifier = Modifier.fillMaxWidth().height(SHEET_FOOTER_H).navigationBarsPadding()) {
+                if (isInstalled) {
+                    OutlinedButton(
+                        onClick = { onPrimaryAction(selectedVersion) },
+                        enabled = !installBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (installBusy) "卸载中…" else "卸载") }
+                } else {
+                    Button(
+                        onClick = { onPrimaryAction(selectedVersion) },
+                        enabled = !installBusy && selectedVersion.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(HugeIcons.Download01, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(text = "  安装 v$selectedVersion")
+                    }
                 }
             }
         }
@@ -1002,36 +1054,25 @@ private fun SkillDetailSheet(
 }
 
 @Composable
-private fun SecurityTagsRow(tags: List<SkillMarket.SecurityTag>) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        tags.forEach { t ->
-            val color = when (t.status) {
-                "benign", "safe" -> MaterialTheme.colorScheme.primary
-                "suspicious" -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.error
-            }
-            BadgeText(t.label, color)
-        }
+private fun SecurityTagLabel(t: SkillMarket.SecurityTag) {
+    val color = when (t.status) {
+        "benign", "safe" -> MaterialTheme.colorScheme.primary
+        "suspicious" -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
     }
+    BadgeText(t.label, color)
 }
 
 @Composable
 private fun SkillIcon(iconUrl: String, name: String) {
     val firstChar = (name.ifBlank { "S" }).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
     Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         Text(text = firstChar, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
         if (iconUrl.isNotBlank()) {
-            AsyncImage(
-                model = iconUrl,
-                contentDescription = null,
-                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
-            )
+            AsyncImage(model = iconUrl, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
         }
     }
 }
@@ -1048,25 +1089,14 @@ private fun MarketCard(item: SkillMarket.Item, installed: Boolean, onClick: () -
             SkillIcon(iconUrl = item.iconUrl, name = item.name.text())
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = item.name.text().ifBlank { item.id },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(text = item.name.text().ifBlank { item.id }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (item.domain.isNotBlank()) BadgeText(SkillMarket.categoryLabel(item.domain), MaterialTheme.colorScheme.outline)
                     if (item.requiresApiKey) BadgeText("需配置 API Key", MaterialTheme.colorScheme.tertiary)
                     if (item.isPaid) BadgeText("Pay Skill", MaterialTheme.colorScheme.primary)
                     if (installed) BadgeText("已安装", MaterialTheme.colorScheme.primary)
                 }
                 if (item.description.text().isNotBlank()) {
-                    Text(
-                        text = item.description.text(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(text = item.description.text(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Text(
                     text = "★ ${item.stars}  ·  ${item.downloads} 下载  ·  ${item.sourceLabel.ifBlank { "SkillHub" }}",
@@ -1081,12 +1111,7 @@ private fun MarketCard(item: SkillMarket.Item, installed: Boolean, onClick: () -
 @Composable
 private fun BadgeText(text: String, color: Color) {
     Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.12f)) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+        Text(text = text, style = MaterialTheme.typography.labelSmall, color = color, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 
@@ -1101,13 +1126,7 @@ private fun InstalledCard(info: ExpertSkillInfo, busy: Boolean, onClick: () -> U
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(text = info.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (info.description.isNotBlank()) {
-                Text(
-                    text = info.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(text = info.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (info.domain.isNotBlank()) {
