@@ -69,6 +69,7 @@ class SkillManager(
             description = market?.description?.takeIf { it.isNotBlank() } ?: meta.description,
             marketId = market?.id,
             domain = market?.domain.orEmpty(),
+            iconUrl = market?.iconUrl.orEmpty(),
         )
     }
 
@@ -488,6 +489,7 @@ data class ExpertSkillMarketMeta(
     val description: String = "",
     val domain: String = "",
     val version: String = "",
+    val iconUrl: String = "",
 )
 
 /** 专家技能列表项（带市场里的中文名） */
@@ -497,4 +499,5 @@ data class ExpertSkillInfo(
     val description: String,
     val marketId: String?,
     val domain: String,
+    val iconUrl: String = "",
 )
