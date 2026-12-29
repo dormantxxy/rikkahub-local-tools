@@ -92,6 +92,7 @@ import org.koin.compose.koinInject
 
 /** 详情弹窗固定行高（写死保证从打开第一帧到切换任何 tab / 安装完成高度都不跳动） */
 private val SHEET_HEADER_H = 46.dp
+private val SHEET_DESC_H = 36.dp
 private val SHEET_BADGE_H = 26.dp
 private val SHEET_TAB_H = 40.dp
 private val SHEET_CONTENT_H = 340.dp
@@ -143,6 +144,23 @@ fun SettingExpertMarketPage() {
     val installedInfos by produceState(initialValue = emptyList<ExpertSkillInfo>(), installedVersion) {
         value = withContext(Dispatchers.IO) { skillManager.listExpertSkillInfos() }
     }
+    var localIconModels by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
+    LaunchedEffect(installedInfos) {
+        val map = withContext(Dispatchers.IO) {
+            val result = mutableMapOf<String, Any?>()
+            val candidates = listOf("icon.png", "icon.webp", "icon.jpg", "icon.jpeg", "logo.png")
+            for (info in installedInfos) {
+                val dir = skillManager.getExpertSkillsDir().resolve(info.name)
+                val localFile = candidates.firstNotNullOfOrNull { name ->
+                    dir.resolve(name).takeIf { it.isFile }?.let { it as java.io.File }
+                }
+                result[info.name] = localFile ?: (info.iconUrl.takeIf { it.isNotBlank() })
+            }
+            result
+        }
+        localIconModels = map
+    }
+
     val installedIds = remember(installedInfos) { installedInfos.mapNotNull { it.marketId }.filter { it.isNotBlank() }.toSet() }
     val installedNameByMarketId = remember(installedInfos) {
         installedInfos.mapNotNull { info -> info.marketId?.let { it to info.name } }.toMap()
@@ -274,6 +292,7 @@ fun SettingExpertMarketPage() {
                         description = item.description.text(),
                         domain = item.domain,
                         version = version.orEmpty(),
+                        iconUrl = item.iconUrl,
                     ),
                 ).getOrThrow()
                 // 安装成功静默：不弹顶部横幅，按钮原地变为「卸载」
@@ -508,6 +527,7 @@ fun SettingExpertMarketPage() {
                             }
                             items(installedInfos, key = { it.name }) { info ->
                                 InstalledCard(
+                                    iconModel = localIconModels[info.name] ?: info.iconUrl.ifBlank { null },
                                     info = info,
                                     busy = busyId == "skill:${info.name}",
                                     onClick = { previewInstalled = info },
@@ -529,7 +549,7 @@ fun SettingExpertMarketPage() {
             title = item.name.text().ifBlank { item.id },
             subtitle = metaAuthor,
             iconUrl = detail?.iconUrl ?: item.iconUrl,
-            description = detail?.description?.text() ?: item.description.text(),
+            description = (detail?.description?.text()?.takeIf { it.isNotBlank() }) ?: item.description.text(),
             statsText = "★ ${detail?.stars ?: item.stars}   ⬇ ${detail?.downloads ?: item.downloads}",
             badges = buildList {
                 add((detail?.domain ?: item.domain).let { SkillMarket.categoryLabel(it) } to MaterialTheme.colorScheme.outline)
@@ -823,7 +843,7 @@ private fun SkillDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SkillIcon(iconUrl = iconUrl, name = title)
+                SkillIcon(model = iconUrl, name = title)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = buildString {
@@ -842,6 +862,17 @@ private fun SkillDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 badges.filter { it.first.isNotBlank() }.forEach { (text, color) -> BadgeText(text, color) }
+            }
+
+            // 卡片同款简介描述固定显示在头部（所有 tab 共享，高度固定 36dp 不跳动）
+            Box(modifier = Modifier.fillMaxWidth().height(SHEET_DESC_H)) {
+                Text(
+                    text = description.ifBlank { "（暂无简介）" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             // 3. Tab 栏固定高度 40dp（自定义点击行，不受按钮最小高度约束）
@@ -873,10 +904,6 @@ private fun SkillDetailSheet(
                 when (tab) {
                     "overview" -> {
                         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            if (description.isNotBlank()) {
-                                Text(text = description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
                             if (statsText.isNotBlank()) {
                                 Text(text = statsText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                             }
@@ -1064,15 +1091,19 @@ private fun SecurityTagLabel(t: SkillMarket.SecurityTag) {
 }
 
 @Composable
-private fun SkillIcon(iconUrl: String, name: String) {
+private fun SkillIcon(model: Any?, name: String) {
     val firstChar = (name.ifBlank { "S" }).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
     Box(
         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         Text(text = firstChar, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-        if (iconUrl.isNotBlank()) {
-            AsyncImage(model = iconUrl, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+        val hasModel = when (model) {
+            is String -> model.isNotBlank()
+            else -> model != null
+        }
+        if (hasModel) {
+            AsyncImage(model = model, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
         }
     }
 }
@@ -1086,7 +1117,7 @@ private fun MarketCard(item: SkillMarket.Item, installed: Boolean, onClick: () -
         color = CustomColors.listItemColors.containerColor,
     ) {
         Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-            SkillIcon(iconUrl = item.iconUrl, name = item.name.text())
+            SkillIcon(model = item.iconUrl, name = item.name.text())
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(text = item.name.text().ifBlank { item.id }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1116,25 +1147,29 @@ private fun BadgeText(text: String, color: Color) {
 }
 
 @Composable
-private fun InstalledCard(info: ExpertSkillInfo, busy: Boolean, onClick: () -> Unit, onUninstall: () -> Unit) {
+private fun InstalledCard(iconModel: Any?, info: ExpertSkillInfo, busy: Boolean, onClick: () -> Unit, onUninstall: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = CustomColors.listItemColors.containerColor,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text = info.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (info.description.isNotBlank()) {
-                Text(text = info.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (info.domain.isNotBlank()) {
-                    Text(text = SkillMarket.domainLabel(info.domain), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+        Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            SkillIcon(model = iconModel, name = info.displayName)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = info.displayName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (info.description.isNotBlank()) {
+                    Text(text = info.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                TextButton(enabled = !busy, onClick = onUninstall, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text(if (busy) "卸载中…" else "卸载")
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (info.domain.isNotBlank()) {
+                        Text(text = SkillMarket.domainLabel(info.domain), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f), maxLines = 1)
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TextButton(enabled = !busy, onClick = onUninstall, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                        Text(if (busy) "卸载中…" else "卸载")
+                    }
                 }
             }
         }
