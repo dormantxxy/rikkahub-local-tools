@@ -134,6 +134,36 @@ internal object StudioCommon {
     }
 
     /** 统一构造 Tool 的小工厂 */
+    /** 34 个内置专家/团头像 key 与中文名（与 UI 的 EXPERT_ICON_OPTIONS 一一对应） */
+    val EXPERT_ICON_KEYS: List<Pair<String, String>> = listOf(
+        "code" to "代码", "source" to "源码", "folder-code" to "工程", "bug" to "调试",
+        "test" to "测试", "flash" to "性能", "globe" to "网络", "analytics" to "分析",
+        "chart" to "图表", "chart-analysis" to "数据", "table" to "表格", "target" to "目标",
+        "flow" to "流程", "structure" to "结构", "puzzle" to "方案", "palette" to "设计",
+        "pencil" to "写作", "translate" to "翻译", "megaphone" to "运营", "scale" to "法务",
+        "calculator" to "财务", "graduate" to "学习", "book" to "阅读", "briefcase" to "求职",
+        "presentation" to "演示", "shield" to "安全", "note" to "记录", "clipboard" to "纪要",
+        "terminal" to "终端", "command" to "脚本", "computer" to "设备", "layers" to "分层",
+        "idea" to "创意", "users" to "团队",
+    )
+
+    /** 头像入参规范化：支持 http(s) 网络头像 URL、内置头像 key 或中文名；返回 Pair(规范化值, 错误提示) */
+    fun normalizeIconInput(raw: String?, defaultKey: String = "users"): Pair<String, String?> {
+        if (raw == null) return defaultKey to null
+        val s = raw.trim()
+        if (s.isEmpty()) return defaultKey to null
+        if (s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)) {
+            if (s.length > 500 || s.any { it.isWhitespace() || it == '"' || it == '<' || it == '>' }) {
+                return "" to "icon 图片链接格式不正确（应为不含空白的 http(s) URL）"
+            }
+            return s to null
+        }
+        val hit = EXPERT_ICON_KEYS.firstOrNull { it.first.equals(s, ignoreCase = true) || it.second == s }
+        if (hit != null) return hit.first to null
+        val sample = EXPERT_ICON_KEYS.take(10).joinToString("、") { "${it.first}(${it.second})" }
+        return "" to "未知内置头像「${s.take(20)}」。可传内置头像 key（如 $sample，完整 34 个见 list_expert_studio kind=options）或直接传 https 图片链接"
+    }
+
     fun studioTool(
         name: String,
         description: String,
