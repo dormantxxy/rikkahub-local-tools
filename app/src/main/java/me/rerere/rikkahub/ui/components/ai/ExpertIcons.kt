@@ -10,9 +10,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Analytics01
 import me.rerere.hugeicons.stroke.BalanceScale
@@ -106,7 +109,7 @@ private val EXPERT_ICON_COLORS: List<Color> = listOf(
 )
 
 fun expertIconVector(key: String): ImageVector =
-    EXPERT_ICON_OPTIONS.firstOrNull { it.key == key }?.icon ?: HugeIcons.UserCircle
+    EXPERT_ICON_OPTIONS.firstOrNull { it.key == key || it.label == key }?.icon ?: HugeIcons.UserCircle
 
 /** 同一个 key 永远同一个颜色，专家在列表、chip、工具结果里颜色一致 */
 fun expertIconColor(key: String): Color =
@@ -115,13 +118,17 @@ fun expertIconColor(key: String): Color =
 /**
  * 圆形彩色底 + 线性图标，专家 / 专家团统一用这个头像。
  */
+fun isExpertImageIcon(icon: String): Boolean =
+    icon.startsWith("http://", ignoreCase = true) || icon.startsWith("https://", ignoreCase = true) || icon.startsWith("/")
+
 @Composable
 fun ExpertIconBadge(
     icon: String,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
 ) {
-    val tint = expertIconColor(icon)
+    val trimmed = icon.trim()
+    val tint = expertIconColor(if (isExpertImageIcon(trimmed)) "code" else trimmed)
     Surface(
         modifier = modifier,
         shape = CircleShape,
@@ -132,11 +139,20 @@ fun ExpertIconBadge(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = expertIconVector(icon),
-                contentDescription = contentDescription,
+                imageVector = expertIconVector(if (isExpertImageIcon(trimmed)) "" else trimmed),
+                contentDescription = if (isExpertImageIcon(trimmed)) null else contentDescription,
                 tint = tint,
                 modifier = Modifier.fillMaxSize(0.62f),
             )
+            if (isExpertImageIcon(trimmed)) {
+                // 网络图片或本地文件头像叠在默认圆底图标上方：加载成功完全盖住，失败露出底图兜底
+                AsyncImage(
+                    model = trimmed,
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            }
         }
     }
 }
