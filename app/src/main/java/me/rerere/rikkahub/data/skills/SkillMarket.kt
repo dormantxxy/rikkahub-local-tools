@@ -239,8 +239,8 @@ class SkillMarket(client: OkHttpClient) {
         val selectedVersion = version?.takeIf { it.isNotBlank() } ?: latestVer
 
         val nameStr = skillObj.str("displayName").ifBlank { skillObj.str("name") }.ifBlank { slug }
-        val descEn = skillObj.str("description")
-        val descZh = skillObj.str("description_zh")
+        val descEn = skillObj.str("description").ifBlank { skillObj.str("summary") }
+        val descZh = skillObj.str("description_zh").ifBlank { skillObj.str("summary_zh") }
         val category = skillObj.str("category")
         val iconUrl = skillObj.str("iconUrl")
         val sourceRaw = skillObj.str("source").ifBlank { "community" }
@@ -258,9 +258,14 @@ class SkillMarket(client: OkHttpClient) {
             version = selectedVersion,
             packageSize = 0,
             hasPackage = true,
-            downloads = skillObj.get("downloads")?.jsonPrimitive?.intOrNull ?: 0,
-            stars = skillObj.get("stars")?.jsonPrimitive?.intOrNull ?: 0,
-            releaseDate = formatDate(skillObj.get("updated_at")?.jsonPrimitive?.longOrNull ?: 0L),
+            downloads = skillObj.obj("stats")?.get("downloads")?.jsonPrimitive?.intOrNull
+                ?: skillObj.get("downloads")?.jsonPrimitive?.intOrNull ?: 0,
+            stars = skillObj.obj("stats")?.get("stars")?.jsonPrimitive?.intOrNull
+                ?: skillObj.get("stars")?.jsonPrimitive?.intOrNull ?: 0,
+            releaseDate = formatDate(
+                skillObj.get("updatedAt")?.jsonPrimitive?.longOrNull
+                    ?: skillObj.get("updated_at")?.jsonPrimitive?.longOrNull ?: 0L,
+            ),
             sourceUrl = "",
             skillMd = md,
             iconUrl = iconUrl,
