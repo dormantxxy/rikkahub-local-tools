@@ -118,6 +118,11 @@ class SkillManager(
         return runCatching { file.readBytes() }.getOrNull()
     }
 
+    fun readExpertSkillMarketMeta(name: String): ExpertSkillMarketMeta? {
+        val dir = SkillPaths.resolveSkillDir(getExpertSkillsDir(), name) ?: return null
+        return readMarketMeta(dir)
+    }
+
     private fun readMarketMeta(skillDir: File): ExpertSkillMarketMeta? = runCatching {
         val file = skillDir.resolve(MARKET_META_FILE)
         if (!file.exists()) return@runCatching null
@@ -482,6 +487,7 @@ data class ExpertSkillMarketMeta(
     val name: String = "",
     val description: String = "",
     val domain: String = "",
+    val version: String = "",
 )
 
 /** 专家技能列表项（带市场里的中文名） */
