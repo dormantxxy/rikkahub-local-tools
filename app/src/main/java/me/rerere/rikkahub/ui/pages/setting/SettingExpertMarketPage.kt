@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.setting
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -63,6 +64,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +84,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Download01
 import me.rerere.hugeicons.stroke.Search01
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.skills.ExpertSkillInfo
 import me.rerere.rikkahub.data.skills.ExpertSkillMarketMeta
 import me.rerere.rikkahub.data.skills.SkillManager
@@ -647,6 +651,7 @@ fun SettingExpertMarketPage() {
             downloads = null,
             securityTags = emptyList(),
             loadScore = { mid?.let { market.evaluation(it) } },
+            showVersionsTab = false,
             badges = buildList {
                 if (info.domain.isNotBlank()) add(SkillMarket.domainLabel(info.domain) to MaterialTheme.colorScheme.outline)
                 add("已安装" to MaterialTheme.colorScheme.primary)
@@ -782,6 +787,7 @@ private fun SkillDetailSheet(
     downloads: Int?,
     securityTags: List<SkillMarket.SecurityTag>,
     loadScore: suspend () -> SkillMarket.EvaluationResult?,
+    showVersionsTab: Boolean = true,
     badges: List<Pair<String, Color>>,
     initialVersion: String,
     initialReady: Boolean,
@@ -929,7 +935,7 @@ private fun SkillDetailSheet(
                 scoreData?.let { sc ->
                     BadgeText("评分 %.1f/5 · %s".format(sc.totalScore, sc.ratingLabel), MaterialTheme.colorScheme.primary)
                 }
-                activeSecTags.forEach { t -> SecurityTagLabel(t) }
+                activeSecTags.distinctBy { it.label }.forEach { t -> SecurityTagLabel(t) }
             }
 
             // 卡片同款简介描述固定显示在头部（所有 tab 共享，高度固定 36dp 不跳动）
@@ -945,7 +951,7 @@ private fun SkillDetailSheet(
 
             // 3. Tab 栏固定高度 40dp：weight(1f) 均分宽度，4 个 tab 并排显示不被挤出屏幕
             Row(modifier = Modifier.fillMaxWidth().height(SHEET_TAB_H), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("overview" to "概述", "files" to "文件", "score" to "评分", "versions" to "版本历史").forEach { (key, label) ->
+                (if (showVersionsTab) listOf("overview" to "概述", "files" to "文件", "versions" to "版本历史") else listOf("overview" to "概述", "files" to "文件")).forEach { (key, label) ->
                     val active = tab == key
                     Column(
                         modifier = Modifier.weight(1f).height(SHEET_TAB_H).clickable { tab = key },
@@ -1055,50 +1061,6 @@ private fun SkillDetailSheet(
                         }
                     }
 
-                    "score" -> {
-                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val sc = scoreData
-                            when {
-                                !scoreLoaded -> Box(modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                                }
-                                sc == null -> Text("该技能暂未进行评测", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                else -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text(
-                                            text = "%.1f".format(sc.totalScore),
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Text(text = "/ 5", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
-                                        BadgeText("综合评级：${sc.ratingLabel}", MaterialTheme.colorScheme.primary)
-                                    }
-                                    if (sc.summary.isNotBlank()) {
-                                        Text(text = sc.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    sc.dimensions.forEach { dim ->
-                                        Column(modifier = Modifier.fillMaxWidth()) {
-                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                                Text(text = dim.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                                Text(text = "%.1f".format(dim.score), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Box(
-                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.fillMaxWidth((dim.score / 5f).coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     else -> {
                         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (versions.isEmpty()) {
@@ -1196,18 +1158,23 @@ private fun SecurityTagLabel(t: SkillMarket.SecurityTag) {
 
 @Composable
 private fun SkillIcon(model: Any?, name: String) {
-    val firstChar = (name.ifBlank { "S" }).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "S"
+    val hasModel = when (model) {
+        is String -> model.isNotBlank()
+        else -> model != null
+    }
     Box(
-        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = firstChar, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-        val hasModel = when (model) {
-            is String -> model.isNotBlank()
-            else -> model != null
-        }
+        // 内置默认头像资源（本地 drawable，不走网络）；有真实图标时上层覆盖显示
+        Image(
+            painter = painterResource(id = R.drawable.ic_skill_default_avatar),
+            contentDescription = null,
+            modifier = Modifier.size(40.dp),
+            contentScale = ContentScale.Crop,
+        )
         if (hasModel) {
-            AsyncImage(model = model, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+            AsyncImage(model = model, contentDescription = null, modifier = Modifier.size(40.dp))
         }
     }
 }
