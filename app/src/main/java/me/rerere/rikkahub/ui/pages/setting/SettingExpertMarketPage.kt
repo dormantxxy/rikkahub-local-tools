@@ -92,6 +92,7 @@ import org.koin.compose.koinInject
 
 /** 详情弹窗固定行高（写死保证从打开第一帧到切换任何 tab / 安装完成高度都不跳动） */
 private val SHEET_HEADER_H = 46.dp
+private val SHEET_STATS_H = 24.dp
 private val SHEET_DESC_H = 36.dp
 private val SHEET_BADGE_H = 26.dp
 private val SHEET_TAB_H = 40.dp
@@ -113,6 +114,7 @@ fun SettingExpertMarketPage() {
     val listState = rememberLazyListState()
 
     var query by remember { mutableStateOf("") }
+    var installedQuery by remember { mutableStateOf("") }
     var source by remember { mutableStateOf("all") }
     var category by remember { mutableStateOf<String?>(null) }
     var sort by remember { mutableStateOf(SkillMarket.Sort.POPULAR) }
@@ -508,12 +510,43 @@ fun SettingExpertMarketPage() {
                         }
                     }
                 } else {
+                    val filteredInstalled = remember(installedInfos, installedQuery) {
+                        val q = installedQuery.trim()
+                        if (q.isEmpty()) installedInfos else installedInfos.filter {
+                            it.displayName.contains(q, ignoreCase = true) ||
+                                it.name.contains(q, ignoreCase = true) ||
+                                it.description.contains(q, ignoreCase = true) ||
+                                it.domain.contains(q, ignoreCase = true)
+                        }
+                    }
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        TextField(
+                            value = installedQuery,
+                            onValueChange = { installedQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("搜索已安装技能") },
+                            leadingIcon = { Icon(HugeIcons.Search01, contentDescription = null) },
+                            trailingIcon = {
+                                if (installedQuery.isNotEmpty()) {
+                                    IconButton(onClick = { installedQuery = "" }) {
+                                        Icon(HugeIcons.Cancel01, contentDescription = "清空")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceBright,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                        )
                         Text(
-                            text = "已安装 ${installedInfos.size} 个技能",
+                            text = "已安装 ${filteredInstalled.size} 个技能",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -522,10 +555,10 @@ fun SettingExpertMarketPage() {
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
-                            if (installedInfos.isEmpty()) {
-                                item(key = "installed_empty") { EmptyCard("还没有安装技能，右滑回市场逛一逛") }
+                            if (filteredInstalled.isEmpty()) {
+                                item(key = "installed_empty") { EmptyCard(if (installedInfos.isEmpty()) "还没有安装技能，右滑回市场逛一逛" else "没有匹配的技能") }
                             }
-                            items(installedInfos, key = { it.name }) { info ->
+                            items(filteredInstalled, key = { it.name }) { info ->
                                 InstalledCard(
                                     iconModel = localIconModels[info.name] ?: info.iconUrl.ifBlank { null },
                                     info = info,
@@ -550,7 +583,10 @@ fun SettingExpertMarketPage() {
             subtitle = metaAuthor,
             iconUrl = detail?.iconUrl ?: item.iconUrl,
             description = (detail?.description?.text()?.takeIf { it.isNotBlank() }) ?: item.description.text(),
-            statsText = "★ ${detail?.stars ?: item.stars}   ⬇ ${detail?.downloads ?: item.downloads}",
+            stars = detail?.stars ?: item.stars,
+            downloads = detail?.downloads ?: item.downloads,
+            securityTags = detail?.securityTags ?: emptyList(),
+            loadScore = { market.evaluation(item.id) },
             badges = buildList {
                 add((detail?.domain ?: item.domain).let { SkillMarket.categoryLabel(it) } to MaterialTheme.colorScheme.outline)
                 add((item.sourceLabel.ifBlank { "SkillHub" }) to MaterialTheme.colorScheme.secondary)
@@ -607,7 +643,10 @@ fun SettingExpertMarketPage() {
             subtitle = info.name,
             iconUrl = localIcon,
             description = info.description,
-            statsText = if (localVersion.isNotBlank()) "已安装版本 v$localVersion" else "",
+            stars = null,
+            downloads = null,
+            securityTags = emptyList(),
+            loadScore = { mid?.let { market.evaluation(it) } },
             badges = buildList {
                 if (info.domain.isNotBlank()) add(SkillMarket.domainLabel(info.domain) to MaterialTheme.colorScheme.outline)
                 add("已安装" to MaterialTheme.colorScheme.primary)
@@ -739,7 +778,10 @@ private fun SkillDetailSheet(
     subtitle: String,
     iconUrl: String,
     description: String,
-    statsText: String,
+    stars: Int?,
+    downloads: Int?,
+    securityTags: List<SkillMarket.SecurityTag>,
+    loadScore: suspend () -> SkillMarket.EvaluationResult?,
     badges: List<Pair<String, Color>>,
     initialVersion: String,
     initialReady: Boolean,
@@ -757,6 +799,12 @@ private fun SkillDetailSheet(
     onDismiss: () -> Unit,
 ) {
     var tab by remember { mutableStateOf("overview") }
+    var scoreData by remember { mutableStateOf<SkillMarket.EvaluationResult?>(null) }
+    var scoreLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        scoreData = runCatching { loadScore() }.getOrNull()
+        scoreLoaded = true
+    }
     var selectedVersion by remember(initialVersion) { mutableStateOf(initialVersion) }
     var overviewMd by remember { mutableStateOf(initialOverview.orEmpty()) }
     var ovLoading by remember { mutableStateOf(!initialReady || overviewLoading) }
@@ -827,7 +875,7 @@ private fun SkillDetailSheet(
     }
 
     val latestVer = versions.firstOrNull()?.version ?: initialVersion
-    val curSecTags = versions.firstOrNull { it.version == selectedVersion }?.securityTags.orEmpty()
+    val activeSecTags = versions.firstOrNull { it.version == selectedVersion }?.securityTags?.takeIf { it.isNotEmpty() } ?: securityTags
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -864,6 +912,26 @@ private fun SkillDetailSheet(
                 badges.filter { it.first.isNotBlank() }.forEach { (text, color) -> BadgeText(text, color) }
             }
 
+            // 头部统计行（固定 24dp）：星数、下载数、评分、安全标签都在上面，不进概述正文
+            Row(
+                modifier = Modifier.fillMaxWidth().height(SHEET_STATS_H).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (stars != null || downloads != null) {
+                    Text(
+                        text = "★ ${stars ?: 0}  ·  ⬇ ${downloads ?: 0}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                scoreData?.let { sc ->
+                    BadgeText("评分 %.1f/5 · %s".format(sc.totalScore, sc.ratingLabel), MaterialTheme.colorScheme.primary)
+                }
+                activeSecTags.forEach { t -> SecurityTagLabel(t) }
+            }
+
             // 卡片同款简介描述固定显示在头部（所有 tab 共享，高度固定 36dp 不跳动）
             Box(modifier = Modifier.fillMaxWidth().height(SHEET_DESC_H)) {
                 Text(
@@ -875,24 +943,25 @@ private fun SkillDetailSheet(
                 )
             }
 
-            // 3. Tab 栏固定高度 40dp（自定义点击行，不受按钮最小高度约束）
-            Row(modifier = Modifier.fillMaxWidth().height(SHEET_TAB_H), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                listOf("overview" to "概述", "files" to "文件", "versions" to "版本历史").forEach { (key, label) ->
+            // 3. Tab 栏固定高度 40dp：weight(1f) 均分宽度，4 个 tab 并排显示不被挤出屏幕
+            Row(modifier = Modifier.fillMaxWidth().height(SHEET_TAB_H), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("overview" to "概述", "files" to "文件", "score" to "评分", "versions" to "版本历史").forEach { (key, label) ->
                     val active = tab == key
                     Column(
-                        modifier = Modifier.height(SHEET_TAB_H).clickable { tab = key },
-                        horizontalAlignment = Alignment.Start,
+                        modifier = Modifier.weight(1f).height(SHEET_TAB_H).clickable { tab = key },
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
                             )
                         }
                         Box(
-                            modifier = Modifier.width(32.dp).height(2.dp)
+                            modifier = Modifier.width(22.dp).height(2.dp)
                                 .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent),
                         )
                     }
@@ -904,15 +973,6 @@ private fun SkillDetailSheet(
                 when (tab) {
                     "overview" -> {
                         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            if (statsText.isNotBlank()) {
-                                Text(text = statsText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-                            }
-                            if (curSecTags.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    curSecTags.forEach { t -> SecurityTagLabel(t) }
-                                }
-                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             if (ovLoading) {
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
@@ -986,6 +1046,50 @@ private fun SkillDetailSheet(
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontFamily = FontFamily.Monospace,
                                                     modifier = Modifier.padding(8.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    "score" -> {
+                        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val sc = scoreData
+                            when {
+                                !scoreLoaded -> Box(modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                }
+                                sc == null -> Text("该技能暂未进行评测", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                else -> {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "%.1f".format(sc.totalScore),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(text = "/ 5", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+                                        BadgeText("综合评级：${sc.ratingLabel}", MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (sc.summary.isNotBlank()) {
+                                        Text(text = sc.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    sc.dimensions.forEach { dim ->
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(text = dim.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                                Text(text = "%.1f".format(dim.score), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                                            }
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth((dim.score / 5f).coerceIn(0f, 1f)).height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.primary),
                                                 )
                                             }
                                         }
