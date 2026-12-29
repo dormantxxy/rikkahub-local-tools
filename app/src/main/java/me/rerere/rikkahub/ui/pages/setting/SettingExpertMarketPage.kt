@@ -256,7 +256,7 @@ fun SettingExpertMarketPage() {
             }
             try {
                 result.fold(
-                    onSuccess = { name -> message = "已安装：$name" },
+                    onSuccess = { },
                     onFailure = { e -> if (e !is CancellationException) message = "安装失败：${e.message ?: "未知错误"}" },
                 )
                 onDone(result.isSuccess, result.exceptionOrNull()?.message.orEmpty())
@@ -274,7 +274,7 @@ fun SettingExpertMarketPage() {
         scope.launch {
             try {
                 val ok = skillManager.uninstallExpertSkill(name)
-                message = if (ok) "已卸载：$displayName" else "卸载失败"
+                if (!ok) message = "卸载失败"
                 onResult(ok)
             } catch (e: CancellationException) {
                 throw e
