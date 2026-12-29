@@ -151,6 +151,15 @@ class SkillMarket(client: OkHttpClient) {
 
     data class FileEntry(val path: String, val size: Long)
 
+    data class DimScore(val label: String, val score: Float)
+    data class EvaluationResult(
+        val totalScore: Float,       // 5 分制，保留 1 位小数
+        val ratingLabel: String,     // 优秀 / 良好 / 及格 / 待改进
+        val summary: String,         // 面向用户的通俗评语
+        val dimensions: List<DimScore>,
+    )
+
+
     /** 固化的分类列表直接返回（不发网络请求） */
     fun fixedCategories(): List<Category> =
         FIXED_CATEGORIES.map { (key, label) -> Category(id = key, count = 0, label = label) }
@@ -348,6 +357,52 @@ class SkillMarket(client: OkHttpClient) {
         if (handle.isNotBlank()) params["namespace"] = handle
         if (!version.isNullOrBlank()) params["version"] = version
         executeForString(Request.Builder().url("$BASE/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/file" + queryString(params)).header("User-Agent", "RikkaHub").build())
+    }
+
+    /** 评测报告（TRACE 五维评分）：总分与各维度分算法与官网 calcTotalScore / calcDimensionScore 完全一致；未评测返回 null */
+    suspend fun evaluation(id: String): EvaluationResult? = withContext(Dispatchers.IO) {
+        val (handle, slug) = splitId(id)
+        val params = if (handle.isNotBlank()) mapOf("namespace" to handle) else emptyMap()
+        val root = try {
+            getJson("/api/v1/skills/${URLEncoder.encode(slug, "UTF-8")}/evaluation" + queryString(params))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return@withContext null
+        }
+        val dimsObj = root.obj("dimensions") ?: return@withContext null
+        val keys = listOf(
+            "trust" to "可信任度",
+            "reliability" to "可靠性",
+            "adaptability" to "适用性",
+            "convention" to "规范性",
+            "effectiveness" to "有效性",
+        )
+        val dimScores = keys.map { (key, labelZh) ->
+            val dimObj = dimsObj.obj(key)
+            val itemsObj = dimObj?.obj("items")
+            val scores = itemsObj?.values?.mapNotNull { el ->
+                (el as? JsonObject)?.get("score")?.jsonPrimitive?.contentOrNull?.toFloatOrNull()
+            }.orEmpty()
+            val avg = if (scores.isNotEmpty()) scores.sum() / scores.size else 0f
+            DimScore(label = labelZh, score = avg)
+        }
+        val rawAvg = dimScores.sumOf { it.score.toDouble() } / keys.size
+        val roundedTotal = kotlin.math.round(rawAvg * 10.0) / 10.0
+        val totalF = roundedTotal.toFloat()
+        val rating = when {
+            roundedTotal >= 4.0 -> "优秀"
+            roundedTotal >= 3.0 -> "良好"
+            roundedTotal >= 2.0 -> "及格"
+            else -> "待改进"
+        }
+        val summary = root.str("userSummary").ifBlank { root.str("summary") }
+        EvaluationResult(
+            totalScore = totalF,
+            ratingLabel = rating,
+            summary = summary,
+            dimensions = dimScores.map { it.copy(score = (kotlin.math.round(it.score * 10.0) / 10.0).toFloat()) },
+        )
     }
 
     /** 下载指定版本（version 为空为最新版）技能 zip 字节 */
