@@ -56,8 +56,10 @@
 
 前往本仓库的 Releases 页面下载最新构建：
 
-- `app-github-arm64-v8a-release.apk`（arm64 设备）
-- `source-3.4.1-expert-team-build*.zip`（对应构建的完整源码）
+- `app-github-arm64-v8a-release.apk`（绝大多数手机）
+- `app-github-universal-release.apk`（通用）
+- `app-github-x86_64-release.apk`（模拟器 / x86 设备）
+- `source-v3.1.1-build*.zip`（对应构建的完整源码）
 
 每个 Release 都附带对应 commit 的源码压缩包和发行说明。
 
