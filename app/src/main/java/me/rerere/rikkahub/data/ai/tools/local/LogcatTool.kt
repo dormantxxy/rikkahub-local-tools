@@ -19,8 +19,12 @@ internal fun buildLogcatTool(executor: ShellExecutor, snapshotDir: () -> File): 
     val lastSnapshot = AtomicReference<File?>(null)
 
     fun readRange(snapshot: String?, fromLine: Int?, toLine: Int?): String? {
-        val f = snapshot?.let { File(it).takeIf(File::isFile) } ?: lastSnapshot.get()?.takeIf(File::isFile)
-            ?: return null
+        // 显式指定 snapshot 时必须严格校验：不存在就报 error，不能静默回退到最近快照
+        val f = if (snapshot != null) {
+            File(snapshot).takeIf(File::isFile) ?: return null
+        } else {
+            lastSnapshot.get()?.takeIf(File::isFile) ?: return null
+        }
         return ToolSnapshot.range(f, fromLine ?: 1, toLine)
     }
 
@@ -96,12 +100,12 @@ internal fun buildLogcatTool(executor: ShellExecutor, snapshotDir: () -> File): 
                 }.toString()))
             }
 
-            // 两级关键行：崩溃/异常栈优先占预算，普通 E/ 后排，避免厂商 minksocket/perf 噪音刷屏
+            // 两级关键行：崩溃/异常栈进独立高优预算，普通 E/ 噪音单独限额，互不挤占
             val priorityRe = Regex("""\bFATAL\b|\bException\b|\bANR\b|\bAndroidRuntime\b|\):\s*at\s+""", RegexOption.IGNORE_CASE)
             val minorRe = Regex("""^[EF]/""")
             val body = ToolSnapshot.summary(
                 file,
-                keyLines = { minorRe.containsMatchIn(it) },
+                keyLines = { minorRe.containsMatchIn(it) && !priorityRe.containsMatchIn(it) },
                 priorityLines = { priorityRe.containsMatchIn(it) },
             )
             listOf(UIMessagePart.Text(buildJsonObject {

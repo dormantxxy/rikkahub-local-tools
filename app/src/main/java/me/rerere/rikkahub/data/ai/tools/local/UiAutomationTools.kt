@@ -185,8 +185,12 @@ internal fun buildUiDumpTool(context: Context, executor: ShellExecutor): Tool {
     val lastSnapshot = AtomicReference<File?>(null)
 
     fun readRange(snapshot: String?, fromLine: Int?, toLine: Int?): String? {
-        val f = snapshot?.let { File(it).takeIf(File::isFile) } ?: lastSnapshot.get()?.takeIf(File::isFile)
-            ?: return null
+        // 显式指定 snapshot 时必须严格校验：不存在就报 error，不能静默回退到最近快照
+        val f = if (snapshot != null) {
+            File(snapshot).takeIf(File::isFile) ?: return null
+        } else {
+            lastSnapshot.get()?.takeIf(File::isFile) ?: return null
+        }
         return ToolSnapshot.range(f, fromLine ?: 1, toLine)
     }
 

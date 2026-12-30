@@ -6,7 +6,9 @@ import java.io.File
 
 /** 大输出的统一快照：全文落盘，默认只回紧凑摘要，按行区间可逐段取回全文。 */
 internal object ToolSnapshot {
-    private const val SUMMARY_MAX_CHARS = 12_000
+    private const val PRIORITY_BUDGET_CHARS = 7_000
+    private const val KEY_BUDGET_CHARS = 3_000
+    private const val TAIL_BUDGET_CHARS = 2_000
     private const val DEFAULT_RANGE_LINES = 200
     private const val MAX_RANGE_LINES = 1_000
     private const val MAX_RANGE_CHARS = 24_000
@@ -18,7 +20,7 @@ internal object ToolSnapshot {
         file.writeText(text)
     }
 
-    /** 默认摘要：元信息 + 关键行 + 末尾若干行 + 用法。单遍流式扫描，摘要本身不撑爆对话。 */
+    /** 默认摘要：元信息 + 高优关键行 + 普通关键行 + 末尾行 + 用法。单遍流式扫描，摘要本身不撑爆对话。 */
     fun summary(
         file: File,
         keyLines: (String) -> Boolean,
@@ -36,10 +38,11 @@ internal object ToolSnapshot {
             file.useLines { seq ->
                 for (line in seq) {
                     total++
-                    if (priority.size < keyLineLimit && priorityLines(line)) {
-                        priority.add(total to line)
-                    } else if (priority.size + keys.size < keyLineLimit && keyLines(line)) {
-                        keys.add(total to line)
+                    if (priorityLines(line)) {
+                        if (priority.size < keyLineLimit) priority.add(total to line)
+                    } else if (keyLines(line)) {
+                        // 普通关键行单独限额，不能挤占高优崩溃栈的预算
+                        if (keys.size < keyLineLimit) keys.add(total to line)
                     }
                     if (tailLines > 0) {
                         if (tail.size >= tailLines) tail.removeFirst()
@@ -53,42 +56,25 @@ internal object ToolSnapshot {
         sb.appendLine("[usage] call this tool with from_line / to_line to read any range (default $DEFAULT_RANGE_LINES lines); repeat until L$total to see the full text. Do NOT cat the snapshot directly.")
         sb.appendLine()
 
-        var budget = SUMMARY_MAX_CHARS
-        // 合并后按行号排序：priority 优先占预算，但最终展示仍按原文顺序，便于模型按行区间定位
-        val allKeys = (priority + keys).sortedBy { it.first }
-        if (allKeys.isNotEmpty()) {
-            sb.appendLine("[key lines]")
-            for ((idx, line) in allKeys) {
-                if (budget <= 0) {
-                    sb.appendLine("[... key lines truncated; read ranges for the rest]")
-                    break
-                }
+        // 三段独立预算：高优崩溃栈、普通关键行、末尾行互不挤占；高优按行号排序便于定位
+        fun appendGroup(label: String, items: List<Pair<Int, String>>, budget: Int, marker: String) {
+            if (items.isEmpty()) return
+            var left = budget
+            sb.appendLine("[$label]")
+            for ((idx, line) in items) {
                 val entry = "L$idx: ${line.take(500)}"
-                if (entry.length + 1 > budget) {
-                    sb.appendLine("[... key lines truncated; read ranges for the rest]")
+                if (entry.length + 1 > left) {
+                    sb.appendLine(marker)
                     break
                 }
                 sb.appendLine(entry)
-                budget -= entry.length + 1
+                left -= entry.length + 1
             }
             sb.appendLine()
         }
-        if (tail.isNotEmpty()) {
-            sb.appendLine("[last ${tail.size} lines]")
-            for ((idx, line) in tail) {
-                if (budget <= 0) {
-                    sb.appendLine("[... tail truncated]")
-                    break
-                }
-                val entry = "L$idx: ${line.take(500)}"
-                if (entry.length + 1 > budget) {
-                    sb.appendLine("[... tail truncated]")
-                    break
-                }
-                sb.appendLine(entry)
-                budget -= entry.length + 1
-            }
-        }
+        appendGroup("priority key lines", priority.sortedBy { it.first }, PRIORITY_BUDGET_CHARS, "[... priority key lines truncated; read ranges for the rest]")
+        appendGroup("key lines", keys, KEY_BUDGET_CHARS, "[... key lines truncated; read ranges for the rest]")
+        appendGroup("last ${tail.size} lines", tail.toList(), TAIL_BUDGET_CHARS, "[... tail truncated; read ranges for the rest]")
         return sb.toString()
     }
 
