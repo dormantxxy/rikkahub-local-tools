@@ -76,6 +76,7 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.ui.components.DotLoading
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Instant
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.DurationUnit
 
@@ -339,12 +340,14 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
 }
 
 /**
- * 工具执行耗时；执行中随时间刷新，没有计时（拒绝、问答、旧消息）时为 null
+ * 耗时；执行中随时间刷新，无起始时间时为 null。工具步骤与专家运行详情共用。
  */
 @Composable
-private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Duration? {
-    val startedAt = tool.startedAt
-    val finishedAt = tool.finishedAt
+fun rememberElapsedDuration(
+    startedAt: Instant?,
+    finishedAt: Instant?,
+    loading: Boolean,
+): Duration? {
     val running = loading && startedAt != null && finishedAt == null
     val now by produceState(Clock.System.now(), running) {
         while (running) {
@@ -359,6 +362,10 @@ private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Du
         else -> null
     }
 }
+
+@Composable
+private fun rememberToolDuration(tool: UIMessagePart.Tool, loading: Boolean): Duration? =
+    rememberElapsedDuration(tool.startedAt, tool.finishedAt, loading)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

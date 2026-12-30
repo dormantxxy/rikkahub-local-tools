@@ -395,27 +395,27 @@ class ChatRequestFactory(
 
         suspend fun finishRun(status: String, error: String = "") {
             if (!finishedOnce.compareAndSet(false, true)) return
-            val current = expertRun
-            val rawMessage = latestRawMessage.get()
-            val finalSteps = if (current != null && rawMessage != null) {
-                withContext(Dispatchers.Default) {
-                    runCatching { rawMessage.toExpertRunSteps() }.getOrDefault(current.steps)
-                }
-            } else {
-                current?.steps.orEmpty()
-            }
-            val now = System.currentTimeMillis()
-            val finished = current?.copy(
-                status = status,
-                error = error,
-                finishedAt = now,
-                steps = finalSteps.map { st -> if (st.finishedAt == null) st.copy(finishedAt = now) else st },
-            )
-            if (finished != null) expertRun = finished
-            if (trackingId != null) {
-                expertRunRegistry.unregister(context.conversationId, expert.id, runId!!, removalSignal)
-            }
             withContext(NonCancellable) {
+                val current = expertRun
+                val rawMessage = latestRawMessage.get()
+                val finalSteps = if (current != null && rawMessage != null) {
+                    withContext(Dispatchers.Default) {
+                        runCatching { rawMessage.toExpertRunSteps() }.getOrDefault(current.steps)
+                    }
+                } else {
+                    current?.steps.orEmpty()
+                }
+                val now = System.currentTimeMillis()
+                val finished = current?.copy(
+                    status = status,
+                    error = error,
+                    finishedAt = now,
+                    steps = finalSteps.map { st -> if (st.finishedAt == null) st.copy(finishedAt = now) else st },
+                )
+                if (finished != null) expertRun = finished
+                if (trackingId != null) {
+                    expertRunRegistry.unregister(context.conversationId, expert.id, runId!!, removalSignal)
+                }
                 progressChannel.close()
                 withTimeoutOrNull(2000) { writerJob.join() }
                 if (finished != null) expertRunRepository.finish(finished)

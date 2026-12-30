@@ -17,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -31,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonObject
@@ -50,12 +48,14 @@ import me.rerere.rikkahub.data.repository.ExpertRunRepository
 import me.rerere.rikkahub.ui.components.ai.ExpertIconBadge
 import me.rerere.rikkahub.ui.components.message.ChatMessageReasoningStep
 import me.rerere.rikkahub.ui.components.message.ChatMessageToolStep
+import me.rerere.rikkahub.ui.components.message.rememberElapsedDuration
 import me.rerere.rikkahub.ui.components.message.ThinkingStep
 import me.rerere.rikkahub.ui.components.message.ThinkingStepsSummary
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import org.koin.compose.koinInject
-import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.DurationUnit
 import kotlin.time.Instant
 
 /**
@@ -239,14 +239,11 @@ private fun ExpertRunDetail(context: ToolUIContext) {
     val loading = run.isRunning && live != null
     val style = displaySetting.chainOfThoughtStyle
     val blocks = remember(run.steps, run.createdAt) { run.steps.toRunBlocks(run.createdAt) }
-    // 运行中每秒刷新当前时刻，让耗时数字实时走
-    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(loading) {
-        while (loading) {
-            nowMs = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
+    val duration = rememberElapsedDuration(
+        startedAt = Instant.fromEpochMilliseconds(run.createdAt),
+        finishedAt = run.finishedAt?.let { Instant.fromEpochMilliseconds(it) },
+        loading = loading,
+    )
     Column(
         modifier = Modifier
             .fillMaxHeight(0.85f)
@@ -271,8 +268,9 @@ private fun ExpertRunDetail(context: ToolUIContext) {
                     text = buildString {
                         if (run.modelName.isNotBlank()) append(run.modelName).append(" · ")
                         append(runStatusLabel(if (interrupted) "interrupted" else run.status))
-                        val duration = (run.finishedAt ?: nowMs) - run.createdAt
-                        if (duration > 0) append(" · ").append(formatRunDuration(duration))
+                        if (duration != null && duration >= 100.milliseconds) {
+                            append(" · ").append(duration.toString(DurationUnit.SECONDS, 1))
+                        }
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -377,17 +375,4 @@ private fun runStatusLabel(status: String): String = when (status) {
     "step_limit" -> "达到步数上限"
     "paused" -> "已暂停"
     else -> status
-}
-
-private fun formatRunDuration(ms: Long): String {
-    val seconds = ms / 1000.0
-    return when {
-        seconds < 60 -> String.format(Locale.ROOT, "%.1f 秒", seconds)
-        else -> String.format(
-            Locale.ROOT,
-            "%d 分 %d 秒",
-            (ms / 60000).toInt(),
-            ((ms % 60000) / 1000).toInt(),
-        )
-    }
 }
