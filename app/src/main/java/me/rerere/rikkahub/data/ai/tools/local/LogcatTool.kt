@@ -34,7 +34,7 @@ internal fun buildLogcatTool(executor: ShellExecutor): Tool = Tool(
         val r = executor.execute(cmd, timeoutMillis = 30_000, mode = executor.preferredMode())
         listOf(UIMessagePart.Text(buildJsonObject {
             put("exit_code", r.exitCode)
-            put("output", r.output.take(120_000))
+            put("output", r.output)
         }.toString()))
     }
 )

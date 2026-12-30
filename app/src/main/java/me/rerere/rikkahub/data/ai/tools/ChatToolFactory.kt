@@ -2,7 +2,10 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
 import android.util.Log
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
@@ -43,6 +46,9 @@ private val DEVICE_LEVEL_LOCAL_TOOLS = setOf(
 )
 private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
+
+/** 截断后的输出文件往哪写、提示里写什么路径。dir 是落盘目录，display 是模型看到的路径前缀。 */
+private data class OutputSink(val dir: File, val display: String)
 
 // 搜索结果的体积由用户设置的结果数决定，且结果列表 UI 与引用跳转都依赖完整的 JSON 结构，不参与截断
 private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web")
@@ -154,38 +160,91 @@ class ChatToolFactory(
                 )
             }
         }
-        // 过长的输出存成文件让模型按需读取；只有 Rootfs 工作区把 /tool_outputs 挂进了容器，才读得到。
-        // 设备级工具环境（未绑定 / 工具链工作区）与远程 SSH 工作区都没有这个挂载，
-        // 截断后模型读不到完整内容，所以原样返回（run_shell / run_cli 自身已限制输出长度）。
-        val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
-        return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
+        // 过长的输出存成文件、只回 4KB 预览，完整内容模型按需读。
+        // - 远程 SSH 工作区读不到本机文件，不套截断
+        // - Rootfs 工作区：/tool_outputs 是容器挂载点，与官方一致
+        // - 设备级工具环境（未绑定 / 工具链工作区）：没有挂载，存到「本次调用所在目录」下的
+        //   .tool_outputs/，提示里只给相对路径，模型在同一个目录直接 cat 得到
+        val isRemote = boundWorkspace?.isSsh() == true
+        if (isRemote) return tools
+        val rootfsReady = workspaceTools.isNotEmpty() &&
+            boundWorkspace?.capabilities()?.rootfs == true
+        val defaultDir = File(deviceWorkingDir ?: localTools.fallbackWorkingDir())
+        return tools.map { withOutputTruncation(it, defaultDir, rootfsReady) }
     }
 
-    private fun withOutputTruncation(tool: Tool): Tool {
+    /**
+     * 这次工具调用该把输出文件放哪个目录。
+     * 与各工具内部解析 cwd/path 的规则保持一致：绝对路径原样，相对路径按默认工作目录解析。
+     * 取不到（无目录参数、参数是空、目录不存在）一律回退默认工作目录。
+     */
+    private fun resolveCallDir(toolName: String, args: JsonElement, defaultDir: File): File {
+        val raw = runCatching {
+            val key = when (toolName) {
+                "run_shell", "run_cli" -> "cwd"
+                "manage_files", "search_code", "list_file_tree" -> "path"
+                else -> return defaultDir
+            }
+            args.jsonObject[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: return defaultDir
+
+        val f = File(raw).let { if (it.isAbsolute) it else File(defaultDir, raw) }
+        return when {
+            f.isDirectory -> f
+            f.isFile -> f.parentFile ?: defaultDir
+            else -> f.parentFile?.takeIf { it.isDirectory } ?: defaultDir
+        }
+    }
+
+    private fun withOutputTruncation(tool: Tool, defaultDir: File, rootfs: Boolean): Tool {
         if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION) return tool
+
+        fun sinkFor(args: JsonElement): OutputSink = if (rootfs) {
+            OutputSink(File(context.filesDir, FileFolders.TOOL_OUTPUTS), "/tool_outputs")
+        } else {
+            OutputSink(File(resolveCallDir(tool.name, args, defaultDir), ".tool_outputs"), ".tool_outputs")
+        }
+
         val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it)) })
+        val executeWithId = tool.executeWithId
+        val wrappedWithId: (suspend (String, JsonElement) -> List<UIMessagePart>)? = if (executeWithId == null) {
+            null
+        } else {
+            { id: String, args: JsonElement -> truncateOutput(executeWithId(id, args), sinkFor(args)) }
+        }
+        return tool.copy(
+            execute = { args -> truncateOutput(execute(args), sinkFor(args)) },
+            executeWithId = wrappedWithId,
+        )
     }
 
-    private fun truncateOutput(output: List<UIMessagePart>): List<UIMessagePart> {
+    private fun truncateOutput(output: List<UIMessagePart>, sink: OutputSink): List<UIMessagePart> {
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val totalChars = textParts.sumOf { it.text.length }
         if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
 
         val fileName = "${Uuid.random()}.txt"
-        Log.i(TAG, "truncateOutput: saving $totalChars chars to $fileName")
         val fullText = textParts.joinToString("\n") { it.text }
-        val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
-        File(outputDir, fileName).writeText(fullText)
+        // 写不进去就原样返回：宁可多给 token，也不能把工具结果换成报错
+        runCatching {
+            sink.dir.mkdirs()
+            File(sink.dir, fileName).writeText(fullText)
+        }.onFailure {
+            Log.w(TAG, "truncateOutput: save failed, returning raw output", it)
+            return output
+        }
+        Log.i(TAG, "truncateOutput: saving $totalChars chars to ${sink.dir}/$fileName")
 
+        // 相对路径要注明基准目录，否则模型换了 cwd 后会找不到
+        val where = if (sink.display.startsWith("/")) "" else
+            " (relative to ${sink.dir.parentFile?.name ?: "workspace root"})"
         return listOf(
             UIMessagePart.Text(
                 buildString {
                     appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
-                    appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
-                    appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
+                    appendLine("Full output saved to: ${sink.display}/$fileName$where")
+                    appendLine("Read it with: `cat ${sink.display}/$fileName`")
+                    appendLine("Search it with: `grep \"pattern\" ${sink.display}/$fileName`")
                     appendLine()
                     append(fullText.take(TOOL_OUTPUT_PREVIEW_CHARS))
                 }

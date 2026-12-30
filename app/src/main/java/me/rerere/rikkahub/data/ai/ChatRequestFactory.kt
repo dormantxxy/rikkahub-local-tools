@@ -52,7 +52,6 @@ import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
-import me.rerere.rikkahub.data.ai.transformers.ToolOutputPruneTransformer
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
@@ -603,8 +602,8 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         compressPrompt: String,
     ): String {
-        // 压缩要总结全部历史，不裁剪工具输出：原文才能写进摘要
-        val (requestMessages, params) = buildStep(turn, messages, pruneToolOutputs = false)
+        // 压缩要总结全部历史，保留全部工具输出原文才能写进摘要
+        val (requestMessages, params) = buildStep(turn, messages)
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
@@ -630,8 +629,6 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
-        /** 是否在发送前裁剪旧工具输出；压缩摘要需要原文，传 false */
-        pruneToolOutputs: Boolean = true,
     ): StepRequest {
         val assistant = turn.assistant
         val requestMessages = buildList {
@@ -684,12 +681,6 @@ class ChatRequestFactory(
             settings = turn.settings,
             processingStatus = processingStatus,
             workspaceCwd = turn.workspaceCwd,
-        ).let {
-            if (pruneToolOutputs && turn.settings.displaySetting.pruneToolOutputs) {
-                ToolOutputPruneTransformer.prune(it)
-            } else {
-                it
-            }
         }.expandNotices()
         val params = TextGenerationParams(
             model = turn.model,

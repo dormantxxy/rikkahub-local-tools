@@ -49,7 +49,7 @@ internal fun buildAppManagerTool(executor: ShellExecutor): Tool = Tool(
         val r = executor.execute(cmd, timeoutMillis = 60_000, mode = mode)
         listOf(UIMessagePart.Text(buildJsonObject {
             put("action", action); put("mode", mode.name.lowercase()); put("exit_code", r.exitCode)
-            put("output", r.output.take(60_000))
+            put("output", r.output)
         }.toString()))
     }
 )
