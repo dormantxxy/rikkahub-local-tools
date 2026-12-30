@@ -119,7 +119,7 @@ internal fun buildUiDumpTool(executor: ShellExecutor): Tool = Tool(
         // 界面有动画/视频时 uiautomator dump 会报 "could not get idle state"，
         // 稍等重试通常就能成功。重试 2 次后再判定失败，避免把可恢复的忙碌误报成"界面没控件"。
         var r = executor.execute(
-            "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null | head -c 200000",
+            "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null",
             timeoutMillis = 60_000,
             mode = executor.preferredMode(),
         )
@@ -127,7 +127,7 @@ internal fun buildUiDumpTool(executor: ShellExecutor): Tool = Tool(
         while (attempts < 3 && r.output.isBlank()) {
             kotlinx.coroutines.delay(300)
             r = executor.execute(
-                "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null | head -c 200000",
+                "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null",
                 timeoutMillis = 60_000,
                 mode = executor.preferredMode(),
             )
@@ -142,7 +142,7 @@ internal fun buildUiDumpTool(executor: ShellExecutor): Tool = Tool(
                 put("attempts", attempts)
                 // 这里不报 exit_code：dump 失败但后续 cat 成功时它是 0，与 error 并存会让模型困惑
             }.toString()
-        } else r.output.take(200_000)
+        } else r.output
         listOf(UIMessagePart.Text(text))
     }
 )

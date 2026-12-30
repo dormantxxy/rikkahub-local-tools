@@ -195,11 +195,10 @@ internal fun buildRunShellTool(
         listOf(UIMessagePart.Text(buildJsonObject {
             put("mode", if (useToolchain) "toolchain" else mode.name.lowercase())
             put("exit_code", r.exitCode); put("timed_out", r.timedOut)
-            // 截断要显式说明：否则模型会把半截输出当成完整结果。
-            put("stdout", r.stdout.take(60_000))
-            if (r.stdout.length > 60_000) put("stdout_truncated", "${r.stdout.length} chars total")
-            put("stderr", r.stderr.take(20_000))
-            if (r.stderr.length > 20_000) put("stderr_truncated", "${r.stderr.length} chars total")
+            // 不在这里截断：完整输出由 ChatToolFactory.truncateOutput 统一处理
+            // （超 32KB 存文件 + 4KB 预览），在这里先砍会让存盘的是残本。
+            put("stdout", r.stdout)
+            put("stderr", r.stderr)
             // 命令不存在时给出下一步：否则模型会把"没装"和"分流环境不对"搞混
             if (r.exitCode == 127 || r.stderr.contains("not found", ignoreCase = true) ||
                 r.stderr.contains("inaccessible or not found", ignoreCase = true)
@@ -444,7 +443,7 @@ internal fun buildManageFilesTool(
             val searchPath = path ?: defaultDir
             val output = searchFiles(searchPath, pattern, include = null, maxResults = 200, caseSensitive = false)
             listOf(UIMessagePart.Text(buildJsonObject {
-                put("action", action); put("mode", "kotlin"); put("exit_code", 0); put("output", output.take(80_000))
+                put("action", action); put("mode", "kotlin"); put("exit_code", 0); put("output", output)
             }.toString()))
         } else if (action == "write") {
             // 内容一律走 stdin：su -c / sh -c 的单个参数上限只有 128KB，
@@ -463,7 +462,7 @@ internal fun buildManageFilesTool(
             )
             listOf(UIMessagePart.Text(buildJsonObject {
                 put("action", action); put("mode", mode.name.lowercase()); put("exit_code", r.exitCode)
-                put("output", r.output.take(80_000))
+                put("output", r.output)
             }.toString()))
         } else {
         val cmd: String = when (action) {
@@ -472,12 +471,16 @@ internal fun buildManageFilesTool(
                 val pth = path ?: error("path is required for read")
                 val q = pth.shellQuote()
                 // 目录/不存在必须以非零退出：否则 exit_code=0，模型会把「Is a directory」
-                // 这类错误输出当成文件正文。超过 60KB 只取前 60KB 并在末尾标注真实大小。
+                // 这类错误输出当成文件正文。
+                // 不在 shell 里砍输出：完整内容读出后由 ChatToolFactory.truncateOutput 统一处理
+                // （超 32KB 存文件 + 4KB 预览），这里先 head 会让存盘的是残本。
+                // 超 8MB 直接拒绝并给替代读法（对齐官方 workspace_read_file 的 MAX_READ_FILE_BYTES）。
                 "if [ -d $q ]; then echo '[error] path is a directory'; exit 1; fi; " +
                     "if [ ! -e $q ]; then echo '[error] file not found'; exit 1; fi; " +
                     "sz=\$(wc -c < $q 2>/dev/null || echo 0); " +
-                    "cat $q 2>&1 | head -c 60000; " +
-                    "if [ \"\$sz\" -gt 60000 ] 2>/dev/null; then echo; echo \"[truncated: \$sz bytes total, first 60000 shown]\"; fi"
+                    "if [ \"\$sz\" -gt 8388608 ] 2>/dev/null; then " +
+                    "echo \"[error] File is too large to read (\$sz bytes, max 8MB). Use shell commands like head, tail, or grep to read parts of it.\"; exit 1; fi; " +
+                    "cat $q 2>&1"
             }
             "delete" -> "rm -rf ${(path ?: error("path is required for delete")).shellQuote()} 2>&1 && echo DELETED || { echo DELETE_FAILED; false; }"
             "copy" -> {
@@ -499,7 +502,7 @@ internal fun buildManageFilesTool(
         }
         val r = executor.execute(cmd, timeoutMillis = 120_000, mode = mode)
         listOf(UIMessagePart.Text(buildJsonObject {
-            put("action", action); put("mode", mode.name.lowercase()); put("exit_code", r.exitCode); put("output", r.output.take(80_000))
+            put("action", action); put("mode", mode.name.lowercase()); put("exit_code", r.exitCode); put("output", r.output)
         }.toString()))
         }
     }

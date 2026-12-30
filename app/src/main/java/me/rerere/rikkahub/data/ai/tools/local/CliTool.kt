@@ -70,11 +70,10 @@ internal fun buildRunCliTool(executor: ToolchainExecutor, defaultDir: String): T
             listOf(UIMessagePart.Text(buildJsonObject {
                 put("exit_code", r.exitCode)
                 put("timed_out", r.timedOut)
-                // 截断要显式标注，否则模型会把半截输出当成完整结果
-                put("stdout", r.stdout.take(60_000))
-                if (r.stdout.length > 60_000) put("stdout_truncated", "${r.stdout.length} chars total")
-                put("stderr", r.stderr.take(20_000))
-                if (r.stderr.length > 20_000) put("stderr_truncated", "${r.stderr.length} chars total")
+                // 不在这里截断：完整输出由 ChatToolFactory.truncateOutput 统一处理
+                // （超 32KB 存文件 + 4KB 预览），在这里先砍会让存盘的是残本。
+                put("stdout", r.stdout)
+                put("stderr", r.stderr)
                 // 命令不存在时给出下一步：否则模型会把"没装"和"分流环境不对"搞混
                 if (r.exitCode == 127 || r.stderr.contains("not found", ignoreCase = true) ||
                     r.stderr.contains("inaccessible or not found", ignoreCase = true)

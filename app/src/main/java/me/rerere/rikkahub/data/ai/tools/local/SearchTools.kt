@@ -43,7 +43,7 @@ internal fun buildSearchCodeTool(@Suppress("UNUSED_PARAMETER") executor: ShellEx
         val caseSensitive = p["case_sensitive"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
         val output = searchFiles(path, pattern, include, maxResults, caseSensitive)
         listOf(UIMessagePart.Text(buildJsonObject {
-            put("pattern", pattern); put("path", path); put("output", output.take(60_000))
+            put("pattern", pattern); put("path", path); put("output", output)
         }.toString()))
     }
 )
@@ -72,7 +72,7 @@ internal fun buildFileTreeTool(@Suppress("UNUSED_PARAMETER") executor: ShellExec
         val maxEntries = (p["max_entries"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 300).coerceIn(1, 2000)
         val output = listTree(path, depth, maxEntries)
         listOf(UIMessagePart.Text(buildJsonObject {
-            put("path", path); put("output", output.take(60_000))
+            put("path", path); put("output", output)
         }.toString()))
     }
 )
@@ -167,7 +167,9 @@ internal fun listTree(rootPath: String, depth: Int, maxEntries: Int): String {
 /** 跳过 VCS/构建产物目录，避免搜索噪音与卡顿。 */
 private fun shouldEnter(dir: File): Boolean {
     val name = dir.name
-    return name != ".git" && name != "node_modules" && name != "build" && name != ".gradle" && name != ".kotlin"
+    // .tool_outputs 是截断后的工具输出存放目录，搜索/列树时跳过，避免把输出文本当代码搜出来
+    return name != ".git" && name != "node_modules" && name != "build" && name != ".gradle"
+        && name != ".kotlin" && name != ".tool_outputs"
 }
 
 /** 只搜索常见文本文件，跳过二进制（大幅减少无效 IO）。 */
