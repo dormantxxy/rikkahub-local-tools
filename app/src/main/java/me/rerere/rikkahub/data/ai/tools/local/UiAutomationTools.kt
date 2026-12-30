@@ -114,45 +114,60 @@ internal fun buildInputTextTool(context: Context, executor: ShellExecutor): Tool
 private const val UI_DUMP_INLINE_CHARS = 12_000
 private const val UI_DUMP_MAX_ELEMENTS = 150
 private const val UI_DUMP_MAX_LABEL = 80
+private val UI_DUMP_NODE = Regex("""<node\s+([^>]*?)/?>""")
+private val UI_DUMP_ATTR = Regex("""([a-zA-Z-]+)="([^"]*)"""")
 private val UI_DUMP_BOUNDS = Regex("""\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
+
+private val XML_NUM_ENTITY = Regex("""&#(x?[0-9a-fA-F]+);""")
+private val XML_NAMED_ENTITIES = mapOf(
+    "quot" to "\"", "apos" to "'", "lt" to "<", "gt" to ">", "amp" to "&"
+)
+
+private fun unescapeXml(s: String): String {
+    val named = XML_NAMED_ENTITIES.entries.fold(s) { acc, (k, v) -> acc.replace("&$k;", v) }
+    return XML_NUM_ENTITY.replace(named) { m ->
+        val raw = m.groupValues[1]
+        val code = if (raw.startsWith("x")) raw.substring(1).toIntOrNull(16) else raw.toIntOrNull()
+        code?.let { runCatching { Character.toChars(it).concatToString() }.getOrNull() } ?: m.value
+    }
+}
 
 /**
  * 官方 phone_use observe 同款紧凑格式：一屏元素列表
  * `[index] Class "label" #id clickable @(x,y)`，坐标直接用屏幕像素，与 tap/swipe 一致。
  * 省略无文字/无 id/无交互属性的容器节点；截断时明确提示，避免模型误判"屏幕没控件"。
+ * 纯正则解析，不依赖 javax.xml（Android 编译链路不可用）。
  */
 private fun compactUiDump(xml: String): String {
-    val doc = runCatching {
-        javax.xml.parsers.DocumentBuilderFactory.newInstance()
-            .parse(org.xml.sax.InputSource(xml.byteInputStream()))
-    }.getOrNull() ?: return xml.replace("><node ", ">\n<node ")
-    val nodes = doc.getElementsByTagName("node")
     val sb = StringBuilder()
     var idx = 0
-    for (i in 0 until nodes.length) {
-        val n = nodes.item(i) as org.w3c.dom.Element
-        val text = n.getAttribute("text").trim()
-        val desc = n.getAttribute("content-desc").trim()
+    for (m in UI_DUMP_NODE.findAll(xml)) {
+        val a = HashMap<String, String>()
+        for (am in UI_DUMP_ATTR.findAll(m.groupValues[1])) {
+            a[am.groupValues[1]] = unescapeXml(am.groupValues[2])
+        }
+        val text = a["text"].orEmpty().trim()
+        val desc = a["content-desc"].orEmpty().trim()
         val label = (text.ifEmpty { desc }).take(UI_DUMP_MAX_LABEL)
-        val rid = n.getAttribute("resource-id").substringAfterLast('/')
-        val cls = n.getAttribute("class").substringAfterLast('.').ifEmpty { "View" }
+        val rid = a["resource-id"].orEmpty().substringAfterLast('/')
+        val cls = a["class"].orEmpty().substringAfterLast('.').ifEmpty { "View" }
         val flags = buildList {
-            if (n.getAttribute("clickable") == "true") add("clickable")
-            if (n.getAttribute("editable") == "true") add("editable")
-            if (n.getAttribute("scrollable") == "true") add("scrollable")
-            if (n.getAttribute("checked") == "true") add("checked")
-            if (n.getAttribute("focused") == "true") add("focused")
-            if (n.getAttribute("selected") == "true") add("selected")
+            if (a["clickable"] == "true") add("clickable")
+            if (a["editable"] == "true") add("editable")
+            if (a["scrollable"] == "true") add("scrollable")
+            if (a["checked"] == "true") add("checked")
+            if (a["focused"] == "true") add("focused")
+            if (a["selected"] == "true") add("selected")
         }
         if (label.isEmpty() && rid.isEmpty() && flags.isEmpty()) continue
-        val m = UI_DUMP_BOUNDS.find(n.getAttribute("bounds"))
-        val pos = if (m != null) {
-            val l = m.groupValues[1].toInt(); val t = m.groupValues[2].toInt()
-            val r = m.groupValues[3].toInt(); val b = m.groupValues[4].toInt()
+        val bm = UI_DUMP_BOUNDS.find(a["bounds"].orEmpty())
+        val pos = if (bm != null) {
+            val l = bm.groupValues[1].toInt(); val t = bm.groupValues[2].toInt()
+            val r = bm.groupValues[3].toInt(); val b = bm.groupValues[4].toInt()
             " @(${(l + r) / 2},${(t + b) / 2})"
         } else ""
         sb.append('[').append(idx).append("] ").append(cls)
-        if (label.isNotEmpty()) sb.append(" \"").append(label).append('"')
+        if (label.isNotEmpty()) sb.append(" \"").append(label.replace("\"", "'")).append('"')
         else if (rid.isNotEmpty()) sb.append(" #").append(rid)
         if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(" "))
         sb.append(pos).appendLine()
