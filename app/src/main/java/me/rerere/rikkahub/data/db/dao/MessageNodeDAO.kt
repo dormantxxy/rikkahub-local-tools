@@ -16,10 +16,6 @@ interface MessageNodeDAO {
     @Query("SELECT * FROM message_node WHERE conversation_id = :conversationId ORDER BY node_index ASC")
     suspend fun getNodesOfConversation(conversationId: String): List<MessageNodeEntity>
 
-    /** 只取 id 与 node_index：增量写入判断存在性与位置用，不读 messages 大字段 */
-    @Query("SELECT id, node_index AS nodeIndex FROM message_node WHERE conversation_id = :conversationId")
-    suspend fun getNodeIndexes(conversationId: String): List<MessageNodeIndexRow>
-
     @Query(
         "SELECT * FROM message_node WHERE conversation_id = :conversationId " +
             "ORDER BY node_index ASC LIMIT :limit OFFSET :offset"
@@ -45,24 +41,7 @@ interface MessageNodeDAO {
     @Query("DELETE FROM message_node WHERE id = :nodeId")
     suspend fun deleteById(nodeId: String)
 
-    @Query("DELETE FROM message_node WHERE id IN (:nodeIds)")
-    suspend fun deleteByIds(nodeIds: List<String>)
-
-    @Query("UPDATE message_node SET node_index = :nodeIndex, select_index = :selectIndex WHERE id = :id")
-    suspend fun updateNodePosition(id: String, nodeIndex: Int, selectIndex: Int)
-
-    @Query("UPDATE message_node SET node_index = :nodeIndex WHERE id = :id")
-    suspend fun updateNodeIndex(id: String, nodeIndex: Int)
-
-    @Query("UPDATE message_node SET select_index = :selectIndex WHERE id = :id")
-    suspend fun updateSelectIndex(id: String, selectIndex: Int)
-
     // 消息节点数（重新生成的分支不另算）
     @Query("SELECT COUNT(*) FROM message_node")
     suspend fun countAll(): Int
 }
-
-data class MessageNodeIndexRow(
-    val id: String,
-    val nodeIndex: Int,
-)
