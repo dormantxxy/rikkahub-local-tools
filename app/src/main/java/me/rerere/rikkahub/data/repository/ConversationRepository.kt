@@ -393,14 +393,19 @@ class ConversationRepository(
         withIndexRecovery(Unit) { messageFtsManager.indexConversation(conversation) }
     }
 
-    suspend fun updateConversation(conversation: Conversation) {
+    suspend fun updateConversation(conversation: Conversation, previous: Conversation? = null) {
         database.withTransaction {
             conversationDAO.update(
                 conversationToConversationEntity(conversation)
             )
-            // 删除旧的节点，插入新的节点
-            messageNodeDAO.deleteByConversation(conversation.id.toString())
-            saveMessageNodes(conversation.id.toString(), conversation.messageNodes)
+            val conversationId = conversation.id.toString()
+            if (previous == null || previous.id != conversation.id) {
+                // 没有上次落库的状态可比（或不是同一个会话），退回全量重写
+                messageNodeDAO.deleteByConversation(conversationId)
+                saveMessageNodes(conversationId, conversation.messageNodes)
+            } else {
+                saveMessageNodesIncremental(conversationId, previous.messageNodes, conversation.messageNodes)
+            }
         }
         withIndexRecovery(Unit) { messageFtsManager.indexConversation(conversation) }
     }
@@ -702,16 +707,65 @@ class ConversationRepository(
     }
 
     private suspend fun saveMessageNodes(conversationId: String, nodes: List<MessageNode>) {
-        val entities = nodes.mapIndexed { index, node ->
-            MessageNodeEntity(
-                id = node.id.toString(),
-                conversationId = conversationId,
-                nodeIndex = index,
-                messages = JsonInstant.encodeToString(node.messages).replaceLoneSurrogates(),
-                selectIndex = node.selectIndex
-            )
-        }
+        val entities = nodes.mapIndexed { index, node -> node.toEntity(conversationId, index) }
         messageNodeDAO.insertAll(entities)
+    }
+
+    private fun MessageNode.toEntity(conversationId: String, index: Int) = MessageNodeEntity(
+        id = id.toString(),
+        conversationId = conversationId,
+        nodeIndex = index,
+        messages = JsonInstant.encodeToString(messages).replaceLoneSurrogates(),
+        selectIndex = selectIndex,
+    )
+
+    /**
+     * 增量写入：只重写内容或下标变了的节点，删除真正消失的节点，其余行原样不动。
+     *
+     * [previous] 是上一次落库时的节点列表，[current] 是这次要写的。按节点 id 比对：
+     * - 新增节点（新的一轮、新分支、压缩检查点）：整行 REPLACE
+     * - messages 变了：整行 REPLACE
+     * - messages 没变但 node_index 变了（前面插入了节点）：只 UPDATE node_index，不重写 messages 大字段
+     * - messages 和位置都没变，只是切了分支（selectIndex 变了）：只 UPDATE select_index
+     * - 都没变：不发任何 SQL
+     * - previous 里有、current 里没有：DELETE
+     *
+     * 注意 [MessageNode.messages] 的比较：节点未改动时引用相同，`!=` 直接按引用返回，
+     * 不产生额外的大字段比较开销；[MessageNode.isFavorite] 是加载时从收藏表查出来的运行时标记，
+     * 不参与落库，所以这里只比 messages 和 selectIndex。
+     */
+    private suspend fun saveMessageNodesIncremental(
+        conversationId: String,
+        previous: List<MessageNode>,
+        current: List<MessageNode>,
+    ) {
+        // 先核对数据库里的节点集合是否与内存里的上次落库状态一致。只读 id 和 node_index，
+        // 不读 messages 大字段，开销可忽略。不一致说明内存与数据库已不同步（上次落库被中断、
+        // 或有损坏节点加载时被跳过），增量写入会留下错位数据，退回全量重写保证结果一定正确。
+        val dbIndexes = messageNodeDAO.getNodeIndexes(conversationId)
+            .mapNotNull { row ->
+                runCatching { Uuid.parse(row.id) }.getOrNull()?.let { it to row.nodeIndex }
+            }
+            .toMap()
+        if (!isNodeStateConsistent(previous, dbIndexes)) {
+            messageNodeDAO.deleteByConversation(conversationId)
+            saveMessageNodes(conversationId, current)
+            return
+        }
+
+        val diff = diffMessageNodes(previous, current)
+        if (diff.rewrite.isNotEmpty()) {
+            messageNodeDAO.insertAll(diff.rewrite.map { it.node.toEntity(conversationId, it.nodeIndex) })
+        }
+        diff.reindex.forEach { node ->
+            if (node.selectIndexChanged) {
+                messageNodeDAO.updateNodePosition(node.id.toString(), node.nodeIndex, node.selectIndex)
+            } else {
+                messageNodeDAO.updateNodeIndex(node.id.toString(), node.nodeIndex)
+            }
+        }
+        diff.reselect.forEach { messageNodeDAO.updateSelectIndex(it.id.toString(), it.selectIndex) }
+        diff.removed.map { it.toString() }.chunked(500).forEach { ids -> messageNodeDAO.deleteByIds(ids) }
     }
 }
 
