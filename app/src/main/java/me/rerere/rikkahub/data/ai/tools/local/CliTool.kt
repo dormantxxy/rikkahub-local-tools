@@ -40,7 +40,7 @@ internal fun buildRunCliTool(executor: ToolchainExecutor, defaultDir: String): T
         "环境已聚合：PATH、LD_LIBRARY_PATH、JAVA_TOOL_OPTIONS、PYTHONPATH、NODE_PATH、SSL_CERT_FILE、GIT_CONFIG_GLOBAL，" +
         "比 run_shell 完整得多；jar/javadoc 之类依赖 java.io.tmpdir 的工具只有在这里才正常。 " +
         "系统自带命令（pm/am/dumpsys/screencap/input 等）请用 run_shell。" +
-        "参数：command(必填)、cwd(可选，默认临时工作区 $defaultDir)、timeout_seconds(可选，默认 60)。",
+        "参数：command(必填)、cwd(可选，默认当前工作区)、timeout_seconds(可选，默认 60)。",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -56,9 +56,7 @@ internal fun buildRunCliTool(executor: ToolchainExecutor, defaultDir: String): T
         val p = it.jsonObject
         val cmd = p["command"]?.jsonPrimitive?.contentOrNull ?: error("command is required")
         // cwd 可能是相对路径，按工作区根目录解析（进程当前目录不可预期）
-        val cwd = p["cwd"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let { if (it.startsWith("/")) it else java.io.File(defaultDir, it).path }
-            ?: defaultDir
+        val cwd = resolveHostPath(p["cwd"]?.jsonPrimitive?.contentOrNull, defaultDir) ?: defaultDir
         val timeoutMs = (p["timeout_seconds"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1000) ?: 60_000.0)
             .toLong().coerceIn(1_000L, 600_000L)
         if (!executor.hasPrivilege()) {

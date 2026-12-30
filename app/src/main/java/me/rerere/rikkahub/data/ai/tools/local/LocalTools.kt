@@ -107,17 +107,14 @@ class LocalTools(
     val tapTool by lazy { buildTapTool(shellExecutor) }
     val swipeTool by lazy { buildSwipeTool(shellExecutor) }
     val inputTextTool by lazy { buildInputTextTool(context, shellExecutor) }
-    val uiDumpTool by lazy { buildUiDumpTool(shellExecutor) }
+    val uiDumpTool by lazy { buildUiDumpTool(context, shellExecutor) }
     val screenshotTool by lazy { buildScreenshotTool(context, shellExecutor) }
-    val logcatTool by lazy { buildLogcatTool(shellExecutor) }
+    val logcatTool by lazy { buildLogcatTool(shellExecutor) { ToolSnapshot.dir(context) } }
     val appManagerTool by lazy { buildAppManagerTool(shellExecutor) }
     val webFetchTool by lazy { buildWebFetchTool() }
 
-    /** 未绑定工作区时设备级工具实际使用的目录（系统提示词需要告知模型）。 */
+    /** 未绑定工作区时设备级工具实际使用的目录（ChatToolFactory 用于输出落盘位置）。 */
     fun fallbackWorkingDir(): String = rikkahubWorkDir
-
-    /** 设备级工具是否有 root/Shizuku：提示词要按这个决定说哪些工具可用。 */
-    fun hasDevicePrivilege(): Boolean = toolchainExecutor.hasPrivilege()
 
     fun getTools(
         options: List<LocalToolOption>,

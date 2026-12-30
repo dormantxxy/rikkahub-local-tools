@@ -50,6 +50,28 @@ private fun rememberExtensionCommands(installer: ExtensionInstaller?): Set<Strin
     return installer.prefixManager.commandNames()
 }
 
+/**
+ * 设备级工具的路径归一化：
+ * - 省略或空白 → 由调用方回退到 defaultDir；
+ * - 相对路径 → 按 defaultDir 解析（进程 cwd 不可预期）；
+ * - 模型沿 Rootfs 习惯写出的 /workspace、/skills、/upload、/builtin_skills 前缀 →
+ *   映射到当前设备级工作目录，避免踩坑浪费一轮纠错。
+ * 宿主机上不存在这些 Rootfs 挂载，映射不会误伤真实路径。
+ */
+private val ROOTFS_PREFIXES = listOf("/workspace", "/skills", "/upload", "/builtin_skills")
+
+internal fun resolveHostPath(raw: String?, defaultDir: String): String? {
+    val s = raw?.replace('\\', '/')?.takeIf { it.isNotBlank() } ?: return null
+    var p = s
+    for (prefix in ROOTFS_PREFIXES) {
+        if (p == prefix || p.startsWith(prefix + "/")) {
+            p = defaultDir.trimEnd('/') + p.removePrefix(prefix)
+            break
+        }
+    }
+    return if (p.startsWith("/")) p else java.io.File(defaultDir, p).path
+}
+
 // 精确的危险命令判断：避免 rm -rf /data/... 这类安全路径被误判
 private val DANGEROUS_PATTERNS = listOf(
     Regex("""rm\s+-rf\s+/(\s|$|;|&|\|)"""),
@@ -85,7 +107,7 @@ private fun manageFilesWritesOutside(
     val root = runCatching { java.io.File(defaultDir).canonicalPath }.getOrNull() ?: return false
     fun outside(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
-        val resolved = if (raw.startsWith("/")) raw else java.io.File(defaultDir, raw).path
+        val resolved = resolveHostPath(raw, defaultDir) ?: return false
         val canon = runCatching { java.io.File(resolved).canonicalPath }.getOrNull() ?: return false
         return canon != root && !canon.startsWith(root + java.io.File.separator)
     }
@@ -109,8 +131,7 @@ internal fun buildRunShellTool(
         "**扩展安装的命令（git / python / node / apktool / kotlinc / curl / sqlite3 等）请改用 run_cli**，" +
         "那里有完整的工具链环境（PATH / JAVA_TOOL_OPTIONS / PYTHONPATH / NODE_PATH / SSL_CERT_FILE），" +
         "在 run_shell 里跑会缺少这些变量。 " +
-        "用 env_info {\"check\":[\"<name>\"]} 可确认某命令属于 extension（用 run_cli）还是 system（用本工具）。 " +
-        "默认 cwd 为临时工作区：$defaultDir。参数：command、cwd(可选)、timeout_seconds(可选)。",
+        "默认 cwd 为当前工作区。参数：command、cwd(可选)、timeout_seconds(可选)。",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -127,9 +148,7 @@ internal fun buildRunShellTool(
         val cmd = p["command"]?.jsonPrimitive?.contentOrNull ?: error("command is required")
         // cwd 可能是相对路径（模型常写 src 或 ./src）。进程当前目录不可预期（root 下是 /），
         // 必须按工作区根目录解析，否则 cd 到错误位置甚至直接失败。
-        val cwd = p["cwd"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let { if (it.startsWith("/")) it else java.io.File(defaultDir, it).path }
-            ?: defaultDir
+        val cwd = resolveHostPath(p["cwd"]?.jsonPrimitive?.contentOrNull, defaultDir) ?: defaultDir
         val timeoutMs = (p["timeout_seconds"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.times(1000) ?: 60_000.0)
             .toLong().coerceIn(1_000L, 600_000L)
         val mode = executor.preferredMode()
@@ -216,7 +235,7 @@ internal fun buildManageFilesTool(
     fileWriteApproval: Boolean = false,
 ): Tool = Tool(
     name = "manage_files",
-    description = "Manage files on the Android device. Default working area (temporary workspace): $defaultDir. Actions: list, read, write, delete, mkdir, copy, move, exists, search, info, replace, insert_before, insert_after, delete_between, patch. Edit actions use pure Kotlin exact replacement (no shell/toolchain). Params: action(required), path, dst, content, old, new, anchor, start, end, patches, expected_count, backup_path, dry_run, glob, max_files, include_ignored. BATCH: pass glob (e.g. \"**/*.kt\") to apply the action to every matching file under path. Supports replace/patch/insert_before/insert_after/delete_between/delete/copy/move. One file failing does not abort the rest. max_files default 200 (hard cap 2000).",
+    description = "Manage files on the Android device. Default working area is the current workspace; omitted or relative paths resolve inside it. Actions: list, read, write, delete, mkdir, copy, move, exists, search, info, replace, insert_before, insert_after, delete_between, patch. Edit actions use pure Kotlin exact replacement (no shell/toolchain). Params: action(required), path, dst, content, old, new, anchor, start, end, patches, expected_count, backup_path, dry_run, glob, max_files, include_ignored. BATCH: pass glob (e.g. \"**/*.kt\") to apply the action to every matching file under path. Supports replace/patch/insert_before/insert_after/delete_between/delete/copy/move. One file failing does not abort the rest. max_files default 200 (hard cap 2000).",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -260,7 +279,7 @@ internal fun buildManageFilesTool(
         // ShellExecutor 的 root 进程初始目录是 /。文件工具的相对路径必须从默认工作区解析，
         // 否则像 write { path: "a.txt" } 会错误写到 /a.txt 并因只读而失败。
         fun resolveWorkspacePath(raw: String): String =
-            if (raw.startsWith("/")) raw else java.io.File(defaultDir, raw).path
+            resolveHostPath(raw, defaultDir) ?: defaultDir
         // cp/mv（toybox）不拒绝「目标在源目录内部」：cp -rf a a/b/inner 会无限递归
         // （实测产生 1009 层嵌套目录；目录里若有大文件会成倍复制）。这里先挡住。
         fun ensureNotNested(srcPath: String, dstPath: String, verb: String) {
@@ -271,10 +290,8 @@ internal fun buildManageFilesTool(
             }
         }
         // 写入边界由 needsApproval 接管（fileWriteApproval 开关）；审批关闭时所有目录自由读写。
-        val path = p["path"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let(::resolveWorkspacePath)
-        val dst = p["dst"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let(::resolveWorkspacePath)
+        val path = resolveHostPath(p["path"]?.jsonPrimitive?.contentOrNull, defaultDir)
+        val dst = resolveHostPath(p["dst"]?.jsonPrimitive?.contentOrNull, defaultDir)
         val content = p["content"]?.jsonPrimitive?.contentOrNull
 
         // 批量模式参数（glob 非空即启用批量）
@@ -288,7 +305,7 @@ internal fun buildManageFilesTool(
         if (FileEditTools.isEditAction(action)) {
             val expected = p["expected_count"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1
             val dry = p["dry_run"]?.jsonPrimitive?.contentOrNull?.equals("true", true) == true
-            val backupRaw = p["backup_path"]?.jsonPrimitive?.contentOrNull
+            val backupRaw = p["backup_path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val backup = backupRaw?.let { java.io.File(resolveWorkspacePath(it)) }
 
             fun str(key: String): String? = p[key]?.jsonPrimitive?.contentOrNull
@@ -356,8 +373,7 @@ internal fun buildManageFilesTool(
                 }.toString()))
             }
 
-            val targetPath = path ?: error("path is required for edit action")
-            val target = java.io.File(resolveWorkspacePath(targetPath))
+            val target = java.io.File(path ?: error("path is required for edit action"))
             val result = FileEditTools.edit(target, action, patches, backup, dry)
             return@execute listOf(UIMessagePart.Text(buildJsonObject {
                 put("action", action)
@@ -375,10 +391,10 @@ internal fun buildManageFilesTool(
 
         // 批量 delete / copy / move：glob 展开后逐个执行（单文件失败不中断）
         if (glob != null && (action == "delete" || action == "copy" || action == "move")) {
-            val root = java.io.File(path ?: error("batch $action requires path"))
+            val root = java.io.File(path ?: defaultDir)
             require(root.isDirectory) { "batch $action requires path to be a directory: ${root.absolutePath}" }
             val dstDir = if (action == "delete") null
-                else java.io.File(dst ?: error("dst is required for batch $action"))
+                else java.io.File(dst ?: defaultDir)
             val files = BatchFileTools.collectFiles(root, glob, maxFiles + 1, includeIgnored)
             val truncated = files.size > maxFiles
             val targets = files.take(maxFiles)
@@ -466,9 +482,9 @@ internal fun buildManageFilesTool(
             }.toString()))
         } else {
         val cmd: String = when (action) {
-            "list" -> "ls -la ${(path ?: error("path is required for list")).shellQuote()} 2>&1"
+            "list" -> "ls -la ${(path ?: defaultDir).shellQuote()} 2>&1"
             "read" -> {
-                val pth = path ?: error("path is required for read")
+                val pth = path ?: defaultDir
                 val q = pth.shellQuote()
                 // 目录/不存在必须以非零退出：否则 exit_code=0，模型会把「Is a directory」
                 // 这类错误输出当成文件正文。
@@ -489,15 +505,15 @@ internal fun buildManageFilesTool(
                 ensureNotNested(src, d, "复制")
                 "cp -rf ${src.shellQuote()} ${d.shellQuote()} 2>&1 && echo COPIED || { echo COPY_FAILED; false; }"
             }
-            "mkdir" -> "mkdir -p ${(path ?: error("path is required for mkdir")).shellQuote()} 2>&1 && echo MKDIR_OK || { echo MKDIR_FAILED; false; }"
+            "mkdir" -> "mkdir -p ${(path ?: defaultDir).shellQuote()} 2>&1 && echo MKDIR_OK || { echo MKDIR_FAILED; false; }"
             "move" -> {
                 val src = path ?: error("path required")
                 val d = dst ?: error("dst required")
                 ensureNotNested(src, d, "移动")
                 "mv -f ${src.shellQuote()} ${d.shellQuote()} 2>&1 && echo MOVED || { echo MOVE_FAILED; false; }"
             }
-            "exists" -> "test -e ${(path ?: error("path required")).shellQuote()} && echo YES || echo NO"
-            "info" -> "ls -ld ${(path ?: error("path required for info")).shellQuote()} 2>&1 && true || { echo INFO_FAILED; false; }"
+            "exists" -> "test -e ${(path ?: defaultDir).shellQuote()} && echo YES || echo NO"
+            "info" -> "ls -ld ${(path ?: defaultDir).shellQuote()} 2>&1 && true || { echo INFO_FAILED; false; }"
             else -> error("unknown action: $action")
         }
         val r = executor.execute(cmd, timeoutMillis = 120_000, mode = mode)

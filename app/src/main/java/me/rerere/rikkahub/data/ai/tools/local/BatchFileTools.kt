@@ -26,7 +26,7 @@ internal object BatchFileTools {
 
     /** 默认跳过的目录名（构建产物、依赖、VCS 元数据）。 */
     private val SKIP_DIRS = setOf(
-        ".git", "node_modules", "build", ".gradle", ".kotlin", ".idea", ".cxx", "__pycache__",
+        ".git", "node_modules", "build", ".gradle", ".kotlin", ".idea", ".cxx", "__pycache__", ".tool_outputs",
     )
 
     // glob -> 正则。匹配「相对根目录的路径」。

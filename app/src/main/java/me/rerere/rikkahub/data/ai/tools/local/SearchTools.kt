@@ -17,7 +17,7 @@ import me.rerere.rikkahub.data.localtools.ShellExecutor
  */
 internal fun buildSearchCodeTool(@Suppress("UNUSED_PARAMETER") executor: ShellExecutor, defaultDir: String): Tool = Tool(
     name = "search_code",
-    description = "Search text across files on the device (pure Kotlin, no system grep). Params: pattern(required, text or regex), path(default temporary workspace: $defaultDir), include(glob like *.kt), max_results(default 100), case_sensitive(default false).",
+    description = "Search text across files on the device (pure Kotlin, no system grep). Params: pattern(required, text or regex), path(default current workspace), include(glob like *.kt), max_results(default 100), case_sensitive(default false).",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -35,9 +35,7 @@ internal fun buildSearchCodeTool(@Suppress("UNUSED_PARAMETER") executor: ShellEx
         val pattern = p["pattern"]?.jsonPrimitive?.contentOrNull ?: error("pattern is required")
         // 相对路径按默认工作区解析：shell 进程的当前目录不可预期，
         // 直接 File("src") 会落到 / 下找不到文件。
-        val path = p["path"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let { if (it.startsWith("/")) it else java.io.File(defaultDir, it).path }
-            ?: defaultDir
+        val path = resolveHostPath(p["path"]?.jsonPrimitive?.contentOrNull, defaultDir) ?: defaultDir
         val include = p["include"]?.jsonPrimitive?.contentOrNull
         val maxResults = (p["max_results"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 100).coerceIn(1, 500)
         val caseSensitive = p["case_sensitive"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
@@ -51,7 +49,7 @@ internal fun buildSearchCodeTool(@Suppress("UNUSED_PARAMETER") executor: ShellEx
 /** 文件树：纯 Kotlin 实现（不依赖 shell find）。 */
 internal fun buildFileTreeTool(@Suppress("UNUSED_PARAMETER") executor: ShellExecutor, defaultDir: String): Tool = Tool(
     name = "list_file_tree",
-    description = "List a directory tree on the device (pure Kotlin). Params: path(default temporary workspace: $defaultDir), depth(default 3), max_entries(default 300).",
+    description = "List a directory tree on the device (pure Kotlin). Params: path(default current workspace), depth(default 3), max_entries(default 300).",
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -65,9 +63,7 @@ internal fun buildFileTreeTool(@Suppress("UNUSED_PARAMETER") executor: ShellExec
         val p = it.jsonObject
         // 相对路径按默认工作区解析：shell 进程的当前目录不可预期，
         // 直接 File("src") 会落到 / 下找不到文件。
-        val path = p["path"]?.jsonPrimitive?.contentOrNull?.takeIf { s -> s.isNotBlank() }
-            ?.let { if (it.startsWith("/")) it else java.io.File(defaultDir, it).path }
-            ?: defaultDir
+        val path = resolveHostPath(p["path"]?.jsonPrimitive?.contentOrNull, defaultDir) ?: defaultDir
         val depth = (p["depth"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 3).coerceIn(1, 10)
         val maxEntries = (p["max_entries"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 300).coerceIn(1, 2000)
         val output = listTree(path, depth, maxEntries)

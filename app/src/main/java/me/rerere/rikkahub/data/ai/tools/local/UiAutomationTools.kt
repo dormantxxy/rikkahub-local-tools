@@ -16,6 +16,7 @@ import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.localtools.ShellExecutor
 import me.rerere.rikkahub.data.localtools.shellQuote
 import org.koin.java.KoinJavaComponent.getKoin
+import java.util.concurrent.atomic.AtomicReference
 
 /** 点击屏幕坐标（需 root/Shizuku）。 */
 internal fun buildTapTool(executor: ShellExecutor): Tool = Tool(
@@ -110,42 +111,140 @@ internal fun buildInputTextTool(context: Context, executor: ShellExecutor): Tool
     }
 )
 
-/** 获取当前界面控件树（需 root/Shizuku）。 */
-internal fun buildUiDumpTool(executor: ShellExecutor): Tool = Tool(
-    name = "ui_dump",
-    description = "获取当前 Android 界面的 UI 控件树 XML（需 root/Shizuku）。",
-    parameters = { InputSchema.Obj(properties = buildJsonObject { }) },
-    execute = {
-        // 界面有动画/视频时 uiautomator dump 会报 "could not get idle state"，
-        // 稍等重试通常就能成功。重试 2 次后再判定失败，避免把可恢复的忙碌误报成"界面没控件"。
-        var r = executor.execute(
-            "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null",
-            timeoutMillis = 60_000,
-            mode = executor.preferredMode(),
-        )
-        var attempts = 1
-        while (attempts < 3 && r.output.isBlank()) {
-            kotlinx.coroutines.delay(300)
-            r = executor.execute(
+private const val UI_DUMP_INLINE_CHARS = 12_000
+private const val UI_DUMP_MAX_ELEMENTS = 150
+private const val UI_DUMP_MAX_LABEL = 80
+private val UI_DUMP_BOUNDS = Regex("""\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
+
+/**
+ * 官方 phone_use observe 同款紧凑格式：一屏元素列表
+ * `[index] Class "label" #id clickable @(x,y)`，坐标直接用屏幕像素，与 tap/swipe 一致。
+ * 省略无文字/无 id/无交互属性的容器节点；截断时明确提示，避免模型误判"屏幕没控件"。
+ */
+private fun compactUiDump(xml: String): String {
+    val doc = runCatching {
+        javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .parse(org.xml.sax.InputSource(xml.byteInputStream()))
+    }.getOrNull() ?: return xml.replace("><node ", ">\n<node ")
+    val nodes = doc.getElementsByTagName("node")
+    val sb = StringBuilder()
+    var idx = 0
+    for (i in 0 until nodes.length) {
+        val n = nodes.item(i) as org.w3c.dom.Element
+        val text = n.getAttribute("text").trim()
+        val desc = n.getAttribute("content-desc").trim()
+        val label = (text.ifEmpty { desc }).take(UI_DUMP_MAX_LABEL)
+        val rid = n.getAttribute("resource-id").substringAfterLast('/')
+        val cls = n.getAttribute("class").substringAfterLast('.').ifEmpty { "View" }
+        val flags = buildList {
+            if (n.getAttribute("clickable") == "true") add("clickable")
+            if (n.getAttribute("editable") == "true") add("editable")
+            if (n.getAttribute("scrollable") == "true") add("scrollable")
+            if (n.getAttribute("checked") == "true") add("checked")
+            if (n.getAttribute("focused") == "true") add("focused")
+            if (n.getAttribute("selected") == "true") add("selected")
+        }
+        if (label.isEmpty() && rid.isEmpty() && flags.isEmpty()) continue
+        val m = UI_DUMP_BOUNDS.find(n.getAttribute("bounds"))
+        val pos = if (m != null) {
+            val l = m.groupValues[1].toInt(); val t = m.groupValues[2].toInt()
+            val r = m.groupValues[3].toInt(); val b = m.groupValues[4].toInt()
+            " @(${(l + r) / 2},${(t + b) / 2})"
+        } else ""
+        sb.append('[').append(idx).append("] ").append(cls)
+        if (label.isNotEmpty()) sb.append(" \"").append(label).append('"')
+        else if (rid.isNotEmpty()) sb.append(" #").append(rid)
+        if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(" "))
+        sb.append(pos).appendLine()
+        idx++
+        if (idx >= UI_DUMP_MAX_ELEMENTS) {
+            sb.appendLine("[truncated: more elements omitted; scroll or take a screenshot]")
+            break
+        }
+    }
+    return sb.toString().trimEnd().ifEmpty { "[no interactive/labeled elements found]" }
+}
+
+/** 获取当前界面控件树（需 root/Shizuku）。官方 observe 同款紧凑元素列表，默认直出，超限可按行区间看全。 */
+internal fun buildUiDumpTool(context: Context, executor: ShellExecutor): Tool {
+    val lastSnapshot = AtomicReference<File?>(null)
+
+    fun readRange(snapshot: String?, fromLine: Int?, toLine: Int?): String? {
+        val f = snapshot?.let { File(it).takeIf(File::isFile) } ?: lastSnapshot.get()?.takeIf(File::isFile)
+            ?: return null
+        return ToolSnapshot.range(f, fromLine ?: 1, toLine)
+    }
+
+    return Tool(
+        name = "ui_dump",
+        description = "列出当前屏幕的可交互/有文字元素（需 root/Shizuku）。格式 `[index] Class \"label\" #id flags @(x,y)`，坐标为屏幕像素，与 tap/swipe 一致；省略无文字/无id/无交互属性的容器节点，超 150 个会截断。过大时给摘要，传 from_line/to_line 按行区间读全文。Params: from_line, to_line, snapshot(可选旧快照路径)。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("from_line", buildJsonObject { put("type", "number"); put("description", "从快照第几行开始读（1 起）") })
+                    put("to_line", buildJsonObject { put("type", "number"); put("description", "读到第几行（默认 from_line+199）") })
+                    put("snapshot", buildJsonObject { put("type", "string"); put("description", "指定快照路径，默认最近一次") })
+                }
+            )
+        },
+        execute = execute@ {
+            val p = it.jsonObject
+            fun num(k: String): Int? = p[k]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val fromLine = num("from_line")
+            val toLine = num("to_line")
+            val snapshot = p["snapshot"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+            if (fromLine != null || (toLine != null && snapshot != null)) {
+                val text = readRange(snapshot, fromLine, toLine)
+                    ?: return@execute listOf(UIMessagePart.Text(buildJsonObject {
+                        put("error", "没有可用快照，请先不带 from_line 调用一次 ui_dump")
+                    }.toString()))
+                return@execute listOf(UIMessagePart.Text(text))
+            }
+
+            // 界面有动画/视频时 uiautomator dump 会报 "could not get idle state"，
+            // 稍等重试通常就能成功。重试 2 次后再判定失败，避免把可恢复的忙碌误报成"界面没控件"。
+            var r = executor.execute(
                 "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null",
                 timeoutMillis = 60_000,
                 mode = executor.preferredMode(),
             )
-            attempts++
+            var attempts = 1
+            while (attempts < 3 && r.output.isBlank()) {
+                kotlinx.coroutines.delay(300)
+                r = executor.execute(
+                    "uiautomator dump /data/local/tmp/ui_dump.xml >/dev/null 2>&1; cat /data/local/tmp/ui_dump.xml 2>/dev/null",
+                    timeoutMillis = 60_000,
+                    mode = executor.preferredMode(),
+                )
+                attempts++
+            }
+            // 失败时必须明确报错：返回空串 + exit_code=0 会让模型误判"界面没有控件"
+            if (r.output.isBlank()) {
+                return@execute listOf(UIMessagePart.Text(buildJsonObject {
+                    put("error", "获取控件树失败")
+                    put("reason", "界面未进入空闲状态，可能有动画或视频正在播放")
+                    put("suggestion", "等界面静止后重试")
+                    put("attempts", attempts)
+                    // 这里不报 exit_code：dump 失败但后续 cat 成功时它是 0，与 error 并存会让模型困惑
+                }.toString()))
+            }
+
+            val slim = compactUiDump(r.output)
+            val file = File(ToolSnapshot.dir(context), "ui_dump_${System.currentTimeMillis()}.txt")
+            ToolSnapshot.save(file, slim)
+            lastSnapshot.set(file)
+
+            // 紧凑列表通常 2-3KB，直接返回全文，省去多一轮；超大才给摘要
+            val text = if (slim.length <= UI_DUMP_INLINE_CHARS) {
+                slim
+            } else {
+                ToolSnapshot.summary(file, keyLines = { it.startsWith('[') }, tailLines = 60)
+            }
+            listOf(UIMessagePart.Text(text))
         }
-        // 失败时必须明确报错：返回空串 + exit_code=0 会让模型误判"界面没有控件"
-        val text = if (r.output.isBlank()) {
-            buildJsonObject {
-                put("error", "获取控件树失败")
-                put("reason", "界面未进入空闲状态，可能有动画或视频正在播放")
-                put("suggestion", "等界面静止后重试")
-                put("attempts", attempts)
-                // 这里不报 exit_code：dump 失败但后续 cat 成功时它是 0，与 error 并存会让模型困惑
-            }.toString()
-        } else r.output
-        listOf(UIMessagePart.Text(text))
-    }
-)
+    )
+}
 
 /** 截屏（需 root/Shizuku）。 */
 internal fun buildScreenshotTool(context: Context, executor: ShellExecutor): Tool = Tool(

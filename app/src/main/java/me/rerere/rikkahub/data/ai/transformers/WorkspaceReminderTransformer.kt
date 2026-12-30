@@ -17,8 +17,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Workspace 系统提示注入转换器
  *
- * 当助手绑定了一个 shell 已就绪的 workspace 时, 在系统提示词中追加一段引导,
+ * 当助手绑定了 Rootfs / SSH workspace 且 shell 已就绪时, 在系统提示词中追加一段引导,
  * 让模型了解 workspace 环境与 workspace_* 工具的使用方式。
+ * 未绑定工作区或绑定工具链工作区时走设备级工具, 路径由工具自身兜底, 不注入提示词。
  * 提示中包含实际使用的 shell 与发行版, 避免模型默认按 bash / apt 来写命令。
  * 本地工作区同时读取 ~/.agents、/workspace 和会话当前目录中的 AGENTS.md 作为工作区指令。
  * 远程工作区不读取 AGENTS.md, shell 与发行版读到一次后缓存 (见 [RemoteEnvironmentCache]),
@@ -26,7 +27,6 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class WorkspaceReminderTransformer(
     private val workspaceRepository: WorkspaceRepository,
-    private val localTools: me.rerere.rikkahub.data.ai.tools.local.LocalTools,
 ) : InputMessageTransformer {
     private val remoteEnvironments = RemoteEnvironmentCache()
 
@@ -35,24 +35,16 @@ class WorkspaceReminderTransformer(
         messages: List<UIMessage>,
     ): List<UIMessage> {
         val workspaceId = ctx.assistant.workspaceId?.toString()
-        // 未绑定工作区：设备级工具仍在工作，但没有 Rootfs。
-        // 必须告诉模型实际的默认目录，否则它会以为目录是 App 私有路径或工作区路径。
-        if (workspaceId.isNullOrBlank()) {
-            return messages.withPrompt(buildStandalonePrompt())
-        }
+        // 未绑定工作区：设备级工具已在代码层绑定默认目录并兜底路径，无需注入提示词。
+        if (workspaceId.isNullOrBlank()) return messages
         val workspace = workspaceRepository.getById(workspaceId) ?: return messages
         // 与 ChatToolFactory.createWorkspaceToolsIfReady 保持一致: 仅在 shell 就绪时注入
         if (workspace.shellStatus != WorkspaceShellStatus.READY.name) return messages
+        // 工具链工作区同样走设备级工具，路径与用法由工具自身承载，不注入提示词。
+        if (workspace.workspaceType() == me.rerere.workspace.WorkspaceType.TOOLCHAIN) return messages
         val layout = workspaceRepository.layout(workspaceId) ?: return messages
 
-        val prompt = if (workspace.workspaceType() == me.rerere.workspace.WorkspaceType.TOOLCHAIN) {
-            buildToolchainWorkspacePrompt(
-                workspace = workspace,
-                layout = layout,
-                cwd = ctx.workspaceCwd,
-                hasPrivilege = localTools.hasDevicePrivilege(),
-            )
-        } else if (workspace.isSsh()) {
+        val prompt = if (workspace.isSsh()) {
             val environment = remoteEnvironments.get(workspaceId, workspace.sshConfig) {
                 // shell 探测需要连接, 失败时不再读发行版, 以免再等一次超时
                 RemoteEnvironment(shell = workspaceRepository.shell(workspaceId), distro = readDistroName(workspaceId))
@@ -137,27 +129,6 @@ class WorkspaceReminderTransformer(
         }
 
 
-    /** 未绑定工作区时的提示：设备级工具在宿主机上直接工作，没有 Rootfs 挂载。 */
-    private fun buildStandalonePrompt(): String = buildString {
-        val dir = localTools.fallbackWorkingDir()
-        val hasPrivilege = localTools.hasDevicePrivilege()
-        appendLine("<workspace>")
-        appendLine("No workspace is bound. You are working directly on the Android host, not inside a proot rootfs.")
-        appendLine("- Default directory is \"" + dir + "\". Use absolute host paths. This is a temporary area; the user can see and clean it.")
-        appendLine("- There is no /workspace, /skills, /upload or /builtin_skills mount here.")
-        if (hasPrivilege) {
-            appendLine("- Commands come from installed extensions plus Android system tools. The full list is NOT included here.")
-            appendLine("- Before using a command you are unsure about, verify it first with env_info {\"check\":[\"git\",\"apktool\"]} — one call answers many names. It returns extension / system / false.")
-            appendLine("- Use env_info {\"query\":\"apk\"} only when you need to discover unknown command names.")
-            appendLine("- Standard system commands (pm, am, dumpsys, ls, cat) are always available; you do not need to check those.")
-            appendLine("- Available tools: run_shell (device shell, auto-routes extension commands to the toolchain env), run_cli (toolchain env only), manage_files, search_code, list_file_tree, web_fetch, env_info, pkg_search / pkg_install (extension store).")
-        } else {
-            // 无 root/Shizuku 时 run_shell / run_cli / env_info / pkg_* 都不会暴露，必须如实说明
-            appendLine("- This device currently has NO root or Shizuku permission, so command execution tools are unavailable: there is no run_shell, run_cli, env_info, pkg_search or pkg_install.")
-            appendLine("- Available tools: manage_files, search_code, list_file_tree, web_fetch. Do file operations with manage_files only, and tell the user root or Shizuku is required for commands.")
-        }
-        append("</workspace>")
-    }
     private companion object {
         const val MAX_AGENTS_BYTES = 64L * 1024
         const val MAX_OS_RELEASE_BYTES = 16L * 1024
@@ -223,38 +194,6 @@ internal fun parseOsReleaseName(content: String): String? {
 }
 
 
-/** 工具链工作区提示词：命令在宿主机（Android）的聚合扩展环境中执行，没有 PRoot 与 /workspace 挂载。 */
-private fun buildToolchainWorkspacePrompt(
-    workspace: WorkspaceEntity,
-    layout: WorkspaceLayout,
-    cwd: String? = null,
-    hasPrivilege: Boolean = true,
-): String = buildString {
-    appendLine("<workspace>")
-    appendLine("You have access to a workspace named \"" + workspace.name + "\" on the Android host itself, not inside a proot rootfs.")
-    appendLine("- The workspace files directory on the host is \"" + layout.workspaceDir + "\". Use absolute host paths for all workspace tools.")
-    if (hasPrivilege) {
-        appendLine("- Commands come from installed extensions plus Android system tools. The full list is NOT included here.")
-        appendLine("- Before using a command you are unsure about, verify it first with env_info {\"check\":[\"git\",\"apktool\"]} — one call answers many names. It returns extension / system / false.")
-        appendLine("- Use env_info {\"query\":\"apk\"} only when you need to discover unknown command names.")
-        appendLine("- Standard system commands (pm, am, dumpsys, ls, cat) are always available; you do not need to check those.")
-        appendLine("- Available tools: manage_files (host file operations), search_code, list_file_tree, web_fetch, run_shell (device shell, auto-routes extension commands to the toolchain env), run_cli (toolchain env only), env_info, pkg_search / pkg_install (extension store).")
-    } else {
-        // 无 root/Shizuku 时 run_shell / run_cli / env_info 不会暴露；
-        // 必须如实说明，否则模型会反复调用不存在的工具。
-        appendLine("- This device currently has NO root or Shizuku permission, so command execution tools are unavailable: there is no run_shell, run_cli or env_info.")
-        appendLine("- Available tools: manage_files (host file operations), search_code, list_file_tree, web_fetch.")
-        appendLine("- You cannot run commands or execute extension binaries here. Tell the user that root or Shizuku is required for commands.")
-    }
-    appendLine("- There is no /workspace, /skills, /upload or /builtin_skills mount in this workspace type.")
-    appendLine("- Do NOT use workspace_* tools here: there is no Rootfs, so workspace_read_file / workspace_write_file / workspace_edit_file / workspace_shell are unavailable.")
-    appendLine("- Read and write files with manage_files using absolute host paths, e.g. \"" + layout.workspaceDir + "/notes.md\".")
-    appendLine("- Prefer targeted edits over rewriting whole files.")
-    if (!cwd.isNullOrBlank()) {
-        appendLine("- Current working directory: " + cwd + ".")
-    }
-    append("</workspace>")
-}
 private fun buildWorkspacePrompt(
     workspace: WorkspaceEntity,
     shell: String,
