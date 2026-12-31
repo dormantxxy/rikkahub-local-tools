@@ -117,7 +117,24 @@ object GithubTools {
                         if (rawName.isBlank()) return@tool "需要 name"
                         val refName = (if (isTag) "tags/" else "heads/") + rawName
                         val from = a.str("from_sha")
-                        val sha = if (from.isNotBlank()) from else {
+                        val sha = if (from.isNotBlank()) {
+                            // 支持：分支名(如 main / release/x)、完整 40 位 sha、短 sha；统一解析为可用的对象 sha
+                            when {
+                                from.matches(Regex("[0-9a-fA-F]{40}")) -> from
+                                else -> {
+                                    val asBranch = c.call("GET", c.path("repos", repo, "git", "ref", "heads", from))
+                                    when {
+                                        asBranch.ok -> asBranch.json.obj()?.obj("object")?.str("sha").orEmpty()
+                                        from.matches(Regex("[0-9a-fA-F]{7,39}")) -> {
+                                            val commit = c.call("GET", c.path("repos", repo, "git", "commits", from))
+                                            if (commit.ok) commit.json.obj()?.str("sha").orEmpty()
+                                            else from
+                                        }
+                                        else -> from
+                                    }
+                                }
+                            }
+                        } else {
                             val info = c.call("GET", c.path("repos", repo))
                             if (!info.ok) return@tool info.body
                             val defBranch = info.json.obj()?.str("default_branch") ?: "main"
@@ -125,6 +142,7 @@ object GithubTools {
                             if (!head.ok) return@tool head.body
                             head.json.obj()?.obj("object")?.str("sha") ?: return@tool "无法获取默认分支 sha"
                         }
+                        if (sha.isBlank()) return@tool "无法解析 from_sha=\"$from\" 为分支或提交"
                         val resp = c.call("POST", c.path("repos", repo, "git", "refs"), body = buildJsonObject {
                             put("ref", "refs/$refName")
                             put("sha", sha)
@@ -340,27 +358,33 @@ object GithubTools {
                         "已删除 $repo@$branch:$path commit=${resp.json.obj()?.obj("commit")?.str("sha").orEmpty().take(8)}"
                     }
                     "copy" -> {
-                        val srcRepo = c.parseRepo(a.str("src_repo"))
+                        val srcRepo = a.str("src_repo")
                         val srcRef = a.str("src_ref")
-                        val srcPath = a.str("src_path").ifBlank { return@tool "需要 src_repo/src_ref/src_path" }
-                        val dstRepo = c.parseRepo(a.str("dst_repo"))
-                        val dstRef = a.str("dst_ref").ifBlank { return@tool "需要 dst_ref" }
+                        val srcPath = a.str("src_path")
+                        if (srcRepo.isBlank()) return@tool "copy 需要 src_repo（源仓库 owner/name）"
+                        if (srcPath.isBlank()) return@tool "copy 需要 src_path（源文件路径）"
+                        val dstRepo = a.str("dst_repo")
+                        val dstRef = a.str("dst_ref")
+                        if (dstRepo.isBlank()) return@tool "copy 需要 dst_repo（目标仓库 owner/name）"
+                        if (dstRef.isBlank()) return@tool "copy 需要 dst_ref（目标分支）"
+                        val srcRepoN = c.parseRepo(srcRepo)
+                        val dstRepoN = c.parseRepo(dstRepo)
                         val dstPath = a.str("dst_path").ifBlank { srcPath }
                         val q = mutableMapOf<String, String>()
                         if (srcRef.isNotBlank()) q["ref"] = srcRef
-                        val (_, bytes, err) = c.fetchBytes(c.path("repos", srcRepo, "contents", *srcPath.split('/').toTypedArray()), q, accept = "application/vnd.github.raw")
+                        val (_, bytes, err) = c.fetchBytes(c.path("repos", srcRepoN, "contents", *srcPath.split('/').toTypedArray()), q, accept = "application/vnd.github.raw")
                         if (bytes == null) return@tool "读取源文件失败: $err"
                         if (bytes.size > 20L * 1024 * 1024) return@tool "源文件超过 20MB"
-                        val dstSha = c.call("GET", c.path("repos", dstRepo, "contents", *dstPath.split('/').toTypedArray()), mapOf("ref" to dstRef))
+                        val dstSha = c.call("GET", c.path("repos", dstRepoN, "contents", *dstPath.split('/').toTypedArray()), mapOf("ref" to dstRef))
                         val sha = if (dstSha.ok) dstSha.json.obj()?.str("sha") else null
-                        val resp = c.call("PUT", c.path("repos", dstRepo, "contents", *dstPath.split('/').toTypedArray()), body = buildJsonObject {
-                            put("message", a.str("message").ifBlank { "copy $srcPath from $srcRepo" })
+                        val resp = c.call("PUT", c.path("repos", dstRepoN, "contents", *dstPath.split('/').toTypedArray()), body = buildJsonObject {
+                            put("message", a.str("message").ifBlank { "copy $srcPath from $srcRepoN" })
                             put("content", Base64.getEncoder().encodeToString(bytes))
                             put("branch", dstRef)
                             sha?.let { put("sha", it) }
                         })
                         if (!resp.ok) return@tool resp.body
-                        "已复制 $srcRepo:$srcPath → $dstRepo@$dstRef:$dstPath commit=${resp.json.obj()?.obj("commit")?.str("sha").orEmpty().take(8)}"
+                        "已复制 $srcRepoN:$srcPath → $dstRepoN@$dstRef:$dstPath commit=${resp.json.obj()?.obj("commit")?.str("sha").orEmpty().take(8)}"
                     }
                     else -> UNKNOWN_ACTION
                 }
@@ -796,8 +820,10 @@ object GithubTools {
                     }
                     "get" -> {
                         val tag = a.str("tag")
-                        val resp = if (tag.isNotBlank()) c.call("GET", c.path("repos", repo, "releases", "tags", tag))
-                                   else c.call("GET", c.path("repos", repo, "releases", "latest"))
+                        val resp = if (tag.isBlank() || tag.equals("latest", ignoreCase = true))
+                            c.call("GET", c.path("repos", repo, "releases", "latest"))
+                        else
+                            c.call("GET", c.path("repos", repo, "releases", "tags", tag))
                         if (!resp.ok) return@tool resp.body
                         val o = resp.json.obj() ?: return@tool "响应解析失败"
                         buildString {
@@ -957,10 +983,11 @@ object GithubTools {
                 val head = c.call("GET", c.path("repos", repo, "git", "ref", "heads", branch))
                 if (!head.ok) return@tool head.body
                 val remoteSha = head.json.obj()?.obj("object")?.str("sha").orEmpty()
-                if (remoteSha != baseSha) {
-                    return@tool "base_sha 不匹配：远端 head=$remoteSha，传入=$baseSha，未提交（请重新查询后再试）"
+                if (!remoteSha.startsWith(baseSha)) {
+                    return@tool "base_sha 不匹配：远端 head=$remoteSha，传入=$baseSha，未提交（请重新读取最新分支 head 值后重试）"
                 }
-                val commitInfo = c.call("GET", c.path("repos", repo, "git", "commits", baseSha))
+                // 用远端完整 sha 取 tree（GitHub git/commits 接口只接受完整 40 位 sha，不接受短 sha）
+                val commitInfo = c.call("GET", c.path("repos", repo, "git", "commits", remoteSha))
                 val baseTreeSha = commitInfo.json.obj()?.obj("tree")?.str("sha").orEmpty()
                 if (baseTreeSha.isBlank()) return@tool "无法获取 base_tree"
 
@@ -1055,7 +1082,7 @@ object GithubTools {
                 val commit = c.call("POST", c.path("repos", repo, "git", "commits"), body = buildJsonObject {
                     put("message", message)
                     put("tree", treeSha)
-                    putJsonArray("parents") { add(baseSha) }
+                    putJsonArray("parents") { add(remoteSha) }
                 })
                 if (!commit.ok) return@tool commit.body
                 val newSha = commit.json.obj()?.str("sha") ?: return@tool "commit sha 缺失"
@@ -1227,9 +1254,13 @@ object GithubTools {
     }
 }
 
-internal fun JsonElement?.str(key: String): String = runCatching {
-    this?.jsonObject?.get(key)?.jsonPrimitive?.content.orEmpty()
-}.getOrDefault("")
+internal fun JsonElement?.str(key: String): String {
+    if (this == null) return ""
+    val el = runCatching { this.jsonObject?.get(key) }.getOrNull() ?: return ""
+    if (el is JsonNull) return ""
+    val content = runCatching { el.jsonPrimitive.content }.getOrNull() ?: return ""
+    return if (content == "null") "" else content
+}
 
 internal fun JsonElement?.arr(key: String? = null): List<JsonElement> = runCatching {
     if (key != null) this?.jsonObject?.get(key)?.jsonArray?.toList() ?: emptyList()

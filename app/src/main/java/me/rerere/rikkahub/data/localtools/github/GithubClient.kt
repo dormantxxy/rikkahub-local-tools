@@ -106,9 +106,13 @@ class GithubClient(
     /** 编码路径段：每段按 / 拆分后逐段编码（owner/name 必须是两个独立路径段），拒绝 .. 与控制字符。 */
     fun path(vararg segments: String): String {
         val encoded = segments.flatMap { seg ->
-            require(!seg.contains("..") && seg.none { it.code < 0x20 }) { "非法路径段: $seg" }
+            require(seg.none { it.code < 0x20 }) { "非法路径段: $seg" }
             seg.split('/').filter { it.isNotEmpty() }
-                .map { part -> URLEncoder.encode(part, "UTF-8").replace("+", "%20") }
+                // 只拦截「..」作为独立路径段（真正的目录穿越），不拦截含 .. 的合法串（如 compare 的 base...head）
+                .map { part ->
+                    if (part == "..") throw IllegalArgumentException("非法路径段: $seg")
+                    URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+                }
         }
         return "/" + encoded.joinToString("/")
     }
@@ -137,7 +141,11 @@ class GithubClient(
                 .build()
         }.getOrElse { return GithubResponse(400, EMPTY_HEADERS, "请求路径非法: ${it.message}") }
 
-        val requestBody = body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType())
+        // POST/PUT/PATCH/DELETE 即使无业务参数也必须给一个 body，否则 OkHttp 对 POST 抛「must have a request body」；
+        // DELETE 允许无 body，但传空 JSON 也合法。这里非 GET/HEAD 且 body 为空时补 "{}"。
+        val bodyText = body?.toString() ?: "{}"
+        val needsBody = m in setOf("POST", "PUT", "PATCH", "DELETE")
+        val requestBody = if (needsBody) bodyText.toRequestBody("application/json; charset=utf-8".toMediaType()) else null
         val request = Request.Builder()
             .url(url)
             .header("Accept", ACCEPT)
