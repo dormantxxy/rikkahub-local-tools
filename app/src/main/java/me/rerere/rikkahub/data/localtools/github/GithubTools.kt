@@ -35,6 +35,7 @@ object GithubTools {
     val catalog: List<GithubToolInfo> = listOf(
         GithubToolInfo("gh_whoami", listOf("-"), "查看当前登录账号与 Token 权限", false),
         GithubToolInfo("gh_repos", listOf("-"), "列出账号或组织的仓库", false),
+        GithubToolInfo("gh_repo", listOf("create", "get", "update", "delete", "fork", "transfer"), "建仓/查仓/改仓/删仓（confirm）/fork/转移", true),
         GithubToolInfo("gh_branch", listOf("list", "create", "delete", "create_tag"), "分支与 tag 列表、新建、删除、打 tag", true),
         GithubToolInfo("gh_commits", listOf("list", "get", "compare"), "提交历史、提交改动、版本对比", false),
         GithubToolInfo("gh_file", listOf("read", "write", "delete", "copy"), "读文件/列目录（支持行段、大文件）、写、删、跨仓复制", true),
@@ -80,6 +81,106 @@ object GithubTools {
                 }
                 if (!resp.ok) return@tool resp.body
                 renderRepos(resp, c)
+            },
+            tool(
+                "gh_repo", REPO_DESC,
+                buildJsonObject {
+                    putEnum("action", listOf("create", "get", "update", "delete", "fork", "transfer"), "")
+                    putString("repo", "owner/name；create 时不用，其余必填")
+                    putString("name", "create 的仓库名；fork 时可另起名")
+                    putString("owner", "create 到组织时填组织名；缺省建到当前账号")
+                    putString("description", "仓库描述")
+                    putString("private", "公开/私有：public|private 或 true/false；create 缺省 public，update 用于改可见性")
+                    putString("auto_init", "create 时初始化 README，默认 true")
+                    putString("gitignore_template", "如 Android、Kotlin")
+                    putString("license_template", "如 mit、apache-2.0")
+                    putString("archived", "update 时 true/false 归档")
+                    putString("default_branch", "update 时改默认分支")
+                    putString("new_owner", "transfer 的目标账号/组织")
+                    putString("confirm", "delete 传 repo；transfer 传 repo@new_owner")
+                },
+                listOf("action"), client,
+            ) { a, c ->
+                val action = a.str("action")
+                val repoRaw = a.str("repo").trim().trimEnd('/').removeSuffix(".git")
+                // create 时仓库还不存在，不能走 parseRepo 的存在性/格式报错口径，只在真正需要 owner/name 的分支解析
+                when (action) {
+                    "create" -> {
+                        val name = a.str("name").ifBlank { repoRaw.substringAfterLast('/') }
+                        if (name.isBlank()) return@tool "create 需要 name（仓库名）"
+                        if (!name.matches(Regex("[A-Za-z0-9._-]+"))) return@tool "仓库名只能含字母数字和 . _ -：$name"
+                        val org = a.str("owner")
+                        val body = buildJsonObject {
+                            put("name", name)
+                            a.str("description").takeIf { it.isNotBlank() }?.let { put("description", it) }
+                            parseVisibility(a.str("private"))?.let { put("private", it) }
+                            put("auto_init", a.str("auto_init").ifBlank { "true" }.toBoolean())
+                            a.str("gitignore_template").takeIf { it.isNotBlank() }?.let { put("gitignore_template", it) }
+                            a.str("license_template").takeIf { it.isNotBlank() }?.let { put("license_template", it) }
+                        }
+                        val path = if (org.isBlank()) c.path("user", "repos") else c.path("orgs", org, "repos")
+                        val resp = c.call("POST", path, body = body)
+                        if (!resp.ok) return@tool resp.body
+                        val o = resp.json.obj() ?: return@tool "响应解析失败"
+                        "已创建 ${o.str("full_name")} [${if (o.str("private") == "true") "私有" else "公开"}] 默认分支=${o.str("default_branch")} ${o.str("html_url")}"
+                    }
+                    "get" -> {
+                        val repo = c.parseRepo(repoRaw)
+                        val resp = c.call("GET", c.path("repos", repo))
+                        if (!resp.ok) return@tool resp.body
+                        val o = resp.json.obj() ?: return@tool "响应解析失败"
+                        buildString {
+                            append("${o.str("full_name")} [${if (o.str("private") == "true") "私有" else "公开"}]")
+                            if (o.str("archived") == "true") append(" [已归档]")
+                            append("\n默认分支=${o.str("default_branch")} 大小=${o.str("size")}KB stars=${o.str("stargazers_count")} forks=${o.str("forks_count")}")
+                            append("\n语言=${o.str("language").ifBlank { "-" }} 创建=${o.str("created_at")} 推送=${o.str("pushed_at")}")
+                            append("\n远程=${o.str("clone_url")}")
+                            append("\n说明=" + o.str("description").ifBlank { "(无)" })
+                        }
+                    }
+                    "update" -> {
+                        val repo = c.parseRepo(repoRaw)
+                        val body = buildJsonObject {
+                            a.str("name").takeIf { it.isNotBlank() }?.let { put("name", it) }
+                            a.str("description").takeIf { it.isNotBlank() }?.let { put("description", it) }
+                            parseVisibility(a.str("private"))?.let { put("private", it) }
+                            a.str("archived").takeIf { it.isNotBlank() }?.let { put("archived", it.toBoolean()) }
+                            a.str("default_branch").takeIf { it.isNotBlank() }?.let { put("default_branch", it) }
+                        }
+                        if (body.isEmpty()) return@tool "update 无可改字段（name/description/private/archived/default_branch）"
+                        val resp = c.call("PATCH", c.path("repos", repo), body = body)
+                        if (!resp.ok) return@tool resp.body
+                        val o = resp.json.obj() ?: return@tool "响应解析失败"
+                        "已更新 ${o.str("full_name")} 默认分支=${o.str("default_branch")} 归档=${o.str("archived")}"
+                    }
+                    "delete" -> {
+                        val repo = c.parseRepo(repoRaw)
+                        if (a.str("confirm") != repo) return@tool "删除仓库不可恢复，需传 confirm=\"$repo\"，未执行"
+                        val resp = c.call("DELETE", c.path("repos", repo))
+                        if (!resp.ok) return@tool resp.body
+                        "已删除仓库 $repo"
+                    }
+                    "fork" -> {
+                        val repo = c.parseRepo(repoRaw)
+                        val body = buildJsonObject {
+                            a.str("owner").takeIf { it.isNotBlank() }?.let { put("organization", it) }
+                            a.str("name").takeIf { it.isNotBlank() }?.let { put("name", it) }
+                        }
+                        val resp = c.call("POST", c.path("repos", repo, "forks"), body = body)
+                        if (!resp.ok) return@tool resp.body
+                        val o = resp.json.obj() ?: return@tool "响应解析失败"
+                        "已发起 fork → ${o.str("full_name")}（GitHub 异步创建，稍后用 gh_repo(get) 确认）"
+                    }
+                    "transfer" -> {
+                        val repo = c.parseRepo(repoRaw)
+                        val newOwner = a.str("new_owner").ifBlank { return@tool "transfer 需要 new_owner" }
+                        if (a.str("confirm") != "$repo@$newOwner") return@tool "需传 confirm=\"$repo@$newOwner\"，未执行"
+                        val resp = c.call("POST", c.path("repos", repo, "transfer"), body = buildJsonObject { put("new_owner", newOwner) })
+                        if (!resp.ok) return@tool resp.body
+                        "已转移 $repo → $newOwner（GitHub 处理需几秒，之后用新路径访问）"
+                    }
+                    else -> UNKNOWN_ACTION
+                }
             },
             tool(
                 "gh_branch", BRANCH_DESC,
@@ -1150,6 +1251,7 @@ object GithubTools {
     private const val UNKNOWN_ACTION = "未知 action；见工具 action 枚举"
     private const val WHOAMI_DESC = "查看当前 GitHub 账号与 Token 权限范围"
     private const val REPOS_DESC = "列出仓库（名称、可见性、默认分支）"
+    private const val REPO_DESC = "仓库管理：create 建仓（可指定 private=true 私有 / 默认公开、description、owner 建到组织、auto_init、gitignore/license 模板）；get 详情；update 改公开私有(public/private)、描述、归档、默认分支、改名；delete（confirm=owner/name）；fork；transfer（confirm=owner/name@新owner）"
     private const val BRANCH_DESC = "分支/tag：list 列出（含 sha）；create/create_tag 新建；delete 删除（需 confirm）"
     private const val COMMITS_DESC = "提交：list 历史；get 单次改动；compare 两分支对比"
     private const val FILE_DESC = "仓库文件/目录：read 读文件（offset/limit 分段，支持目录列表与大文件）或列目录；write 写文本/二进制；delete（confirm）；copy 跨仓复制"
@@ -1199,6 +1301,13 @@ object GithubTools {
             canon.absolutePath.startsWith("/storage/emulated/0/RikkaHub/") ||
             canon.absolutePath == root.absolutePath
         return if (allowed) canon else null
+    }
+
+    /** 可见性解析：public/false/0 → false；private/true/1 → true；空或无法识别返回 null（不改动）。 */
+    private fun parseVisibility(raw: String): Boolean? = when (raw.trim().lowercase()) {
+        "public", "false", "0", "no", "公开" -> false
+        "private", "true", "1", "yes", "私有" -> true
+        else -> null
     }
 
     private fun renderRepos(resp: GithubResponse, client: GithubClient): String {
