@@ -24,7 +24,6 @@ import me.rerere.rikkahub.utils.replaceLoneSurrogates
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * GitHub 内置本地工具：纯 Kotlin + GitHub REST API，不依赖 shell / git / curl / python。
@@ -53,7 +52,6 @@ object GithubTools {
     fun createTools(tokenProvider: () -> String, workDirProvider: () -> String): List<Tool> {
         if (tokenProvider().isBlank()) return emptyList()
         val client = GithubClient(tokenProvider, workDirProvider)
-        val waitBudget = ConcurrentHashMap<String, Int>()
         return listOf(
             tool("gh_whoami", WHOAMI_DESC, buildJsonObject { }, emptyList(), client) { _, c ->
                 val resp = c.call("GET", c.path("user"))
@@ -725,7 +723,7 @@ object GithubTools {
                     putString("branch", "分支过滤")
                     putString("workflow", "workflow 文件名或 id（list 过滤 / dispatch 目标）")
                     putString("ref", "dispatch 分支/tag")
-                    putString("wait_seconds", "get 内建等待秒数 ≤120")
+                    putString("wait_seconds", "get 内建等待秒数，最大 300（每 5 秒查一次，直到 completed 或超时）")
                     putString("artifact_id", "产物 id")
                     putString("dest_dir", "下载保存目录（工作区相对路径或 RikkaHub 绝对路径）")
                     putString("extract", "download_artifact 是否解压到 dest_dir，默认 true")
@@ -763,11 +761,7 @@ object GithubTools {
                     }
                     "get" -> {
                         val runId = a.str("run_id").ifBlank { return@tool "需要 run_id" }
-                        val wait = (a.str("wait_seconds").toIntOrNull() ?: 0).coerceIn(0, 120)
-                        if (wait > 0) {
-                            val used = waitBudget.merge("$repo/$runId", 1, Int::plus) ?: 1
-                            if (used > 3) return@tool "本轮已等待 3 次，构建仍在进行，请稍后再查"
-                        }
+                        val wait = (a.str("wait_seconds").toIntOrNull() ?: 0).coerceIn(0, 300)
                         var o = c.call("GET", c.path("repos", repo, "actions", "runs", runId)).json.obj() ?: return@tool "run 查询失败"
                         var waited = 0
                         while (o.str("status") != "completed" && waited < wait) {
@@ -795,7 +789,7 @@ object GithubTools {
                             append("\nnext: " + when {
                                 concl == "failure" -> "gh_actions(errors, run_id=$runId) 看错误"
                                 concl == "success" && artLines.isNotEmpty() -> "gh_actions(download_artifact, run_id=$runId, artifact_id=..., dest_dir=...) 下载"
-                                o.str("status") != "completed" -> "仍在运行，可 wait_seconds=60 继续等"
+                                o.str("status") != "completed" -> "仍在运行，可 wait_seconds=300 继续等待（单次最长 5 分钟，可连续调用）"
                                 else -> "结论=$concl"
                             })
                         }
