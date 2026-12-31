@@ -1,6 +1,15 @@
+## 本次构建更新
+
+- 移植并完善内置 GitHub 工具（`gh_*`，纯 Kotlin + GitHub REST API，不依赖 shell / git / curl / python）：
+  - 扩展管理「技能」页新增 GitHub 配置卡片（Token 配置、连接测试、工具目录），助手扩展页可开关 `GitHub` 本地工具；未开启或未配置 Token 时不向模型发送任何 schema。
+  - 共 14 个工具：新增 `gh_tree`（递归目录树/前缀过滤）、`gh_cache`（分段/grep 读取落盘日志与 diff）、`gh_rate_limit`（限流查询）。
+  - 文件与提交：`gh_file` 支持目录列表、超大文件（>1MB）读取、二进制/base64 写入与跨仓复制；`gh_push` 支持二进制、删除文件（`delete:true`）和本地目录批量上传（突破 Contents API 1MB 限制）。
+  - Actions 与 Release：补 workflow 列表、workflow 过滤运行列表、完整日志拉取（自动去时间戳/ANSI 颜色码）、失败 job 重跑、产物自动解压、PR 评审/评论；Release 下载支持 `latest` 缺省、资产名过滤、`dest_dir` 直达目标目录（保留原文件名，如 `构建产物/buildN`），上传默认同名替换。
+  - Token 节省：精简 schema 描述与枚举说明；`gh_file` / `gh_cache` 支持 `offset`/`limit`/`max_chars` 按需行段读取与 `max_chars` 控制；返回默认 ≤7KB，避免触发 32KB 工具输出截断后二次读取。
+
 ## 分支说明
 
-这是 `sync-341` 分支的最后一个发布（commit `07311e9a`，构建 #102）。代码基线为官方 RikkaHub 3.4.1，包名 `me.rerere.rikkahub`，与官方一致，可直接覆盖安装。
+代码基线为官方 RikkaHub 3.4.1（`sync-341` 分支），包名 `me.rerere.rikkahub`，与官方一致，可直接覆盖安装。
 
 需要说明版本号：APK 内的 versionName 是 3.4.1、versionCode 为 102，发布标签为 `v3.4.1-build102`，源码包为 `source-v3.4.1-build102.zip`，与 APK 内的 versionName 3.4.1 一致。
 

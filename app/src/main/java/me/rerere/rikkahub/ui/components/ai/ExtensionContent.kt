@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -22,6 +24,7 @@ import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
@@ -106,6 +109,9 @@ fun SkillsContent(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     colors: ListItemColors = ListItemDefaults.segmentedColors(),
     onManage: (() -> Unit)? = null,
+    /** 内置 GitHub 能力开关（绑定助手 LocalToolOption.Github） */
+    githubEnabled: Boolean = false,
+    onGithubToggle: (Boolean) -> Unit = {},
 ) {
     ExtensionList(
         items = skills,
@@ -113,6 +119,7 @@ fun SkillsContent(
         contentPadding = contentPadding,
         onManage = onManage,
         key = { it.skillDir.absolutePath },
+        header = { GithubToggleRow(enabled = githubEnabled, onToggle = onGithubToggle) },
     ) { skill, shapes ->
         ExtensionListItem(
             title = skill.name,
@@ -154,6 +161,37 @@ fun QuickMessagesContent(
     }
 }
 
+/** 内置 GitHub 能力的开关行，样式与技能行一致。 */
+@Composable
+private fun GithubToggleRow(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    Surface(
+        onClick = { onToggle(!enabled) },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("GitHub")
+                Text(
+                    text = "内置能力：仓库 / 提交 / Issue / PR / 构建 / 发布 读写（需先在技能页配置 Token）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = null)
+        }
+    }
+}
+
 // 扩展项的分段列表，末尾可带一个跳转到管理页的按钮
 @Composable
 private fun <T> ExtensionList(
@@ -162,6 +200,8 @@ private fun <T> ExtensionList(
     contentPadding: PaddingValues,
     onManage: (() -> Unit)?,
     key: ((T) -> Any)? = null,
+    // 列表顶部固定内容（如内置 GitHub 开关行）
+    header: (@Composable () -> Unit)? = null,
     itemContent: @Composable (item: T, shapes: ListItemShapes) -> Unit,
 ) {
     val itemKey: ((Int, T) -> Any)? = key?.let { keyOf -> { _, item -> keyOf(item) } }
@@ -170,6 +210,9 @@ private fun <T> ExtensionList(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
     ) {
+        if (header != null) {
+            item(key = "extension_list_header") { header() }
+        }
         itemsIndexed(items = items, key = itemKey) { index, item ->
             itemContent(item, ListItemDefaults.segmentedShapes(index = index, count = items.size))
         }

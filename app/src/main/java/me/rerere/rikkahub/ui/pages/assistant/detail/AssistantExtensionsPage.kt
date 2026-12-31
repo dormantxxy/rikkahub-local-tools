@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.ai.LorebooksContent
 import me.rerere.rikkahub.ui.components.ai.ModeInjectionsContent
@@ -171,6 +172,15 @@ fun AssistantExtensionsPage(id: String) {
                                     val newSkills = if (checked) assistant.enabledSkills + name
                                     else assistant.enabledSkills - name
                                     vm.update(assistant.copy(enabledSkills = newSkills))
+                                },
+                                githubEnabled = assistant.localTools.contains(LocalToolOption.Github),
+                                onGithubToggle = { checked ->
+                                    val newTools = if (checked) {
+                                        assistant.localTools + LocalToolOption.Github
+                                    } else {
+                                        assistant.localTools.filterNot { it == LocalToolOption.Github }
+                                    }
+                                    vm.update(assistant.copy(localTools = newTools))
                                 },
                                 onManage = { navController.navigate(Screen.Skills) },
                             )

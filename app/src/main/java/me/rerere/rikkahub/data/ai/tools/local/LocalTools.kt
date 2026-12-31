@@ -167,6 +167,15 @@ class LocalTools(
         if (options.contains(LocalToolOption.SearchCode)) tools.add(buildSearchCodeTool(shellExecutor, dir))
         if (options.contains(LocalToolOption.FileTree)) tools.add(buildFileTreeTool(shellExecutor, dir))
         if (options.contains(LocalToolOption.WebFetch)) tools.add(webFetchTool)
+        // GitHub 内置工具：开关开启且已配置 Token 时注册（纯网络能力，Rootfs/SSH 工作区下也可用）
+        if (options.contains(LocalToolOption.Github) && settingsStore.settingsFlow.value.githubToken.isNotBlank()) {
+            tools.addAll(
+                me.rerere.rikkahub.data.localtools.github.GithubTools.createTools(
+                    tokenProvider = { settingsStore.settingsFlow.value.githubToken },
+                    workDirProvider = { dir },
+                ),
+            )
+        }
         // run_cli 依赖 root/Shizuku：读 App 启动时缓存的权限状态（轻量，不启动 su）
         if (options.contains(LocalToolOption.Cli) && privileged) {
             val cliTool = buildRunCliTool(toolchainExecutor, dir)
